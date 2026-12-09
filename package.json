@@ -1,33 +1,36 @@
 {
   "name": "skitour-planner",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:tours": "node scripts/build-tour-db.js",
-    "start": "next start"
+    "start": "next start",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build:tours": "node scripts/build-tours.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.39.0",
-    "@types/leaflet": "^1.9.8",
-    "@types/node": "^20.12.0",
-    "@types/react": "^18.3.0",
+    "@anthropic-ai/sdk": "^1.18.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.3",
     "autoprefixer": "^10.4.19",
-    "html2canvas": "^1.4.1",
-    "jspdf": "^2.5.1",
-    "leaflet": "^1.9.4",
-    "next": "^13.5.6",
-    "postcss": "^8.4.38",
-    "react": "^18.3.0",
-    "react-dom": "^18.3.0",
-    "react-leaflet": "^4.2.1",
+    "lucide-react": "^1.89.0",
+    "maplibre-gl": "^5.24.1",
+    "next": "^15.5.29",
+    "postcss": "^8.5.34",
+    "react": "^19.2.9",
+    "react-dom": "^19.2.9",
     "tailwindcss": "^3.4.0",
-    "typescript": "^5.4.0",
-    "vercel": "^50.23.2"
+    "typescript": "^5.4.0"
   },
   "devDependencies": {
-    "@types/react-dom": "^18.3.0",
-    "sql.js": "^1.14.0"
+    "@types/react-dom": "^19.3.0",
+    "pngjs": "^7.0.0",
+    "sql.js": "^1.14.0",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }

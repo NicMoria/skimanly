@@ -1,0 +1,193 @@
+'use client';
+
+import { ExternalLink, Phone } from 'lucide-react';
+import Modal from './Modal';
+import { RiskMark } from './ui';
+
+const GRM: { level: number; name: string; caution: string; avoid: string }[] = [
+  { level: 1, name: 'Low', caution: '45° and steeper', avoid: '—' },
+  { level: 2, name: 'Moderate', caution: '35–40°', avoid: '40° and steeper' },
+  { level: 3, name: 'Considerable', caution: '30–35°, or steep slopes close by', avoid: '35° and steeper' },
+  { level: 4, name: 'High', caution: 'Below 30° near steep slopes', avoid: '30° and steeper' },
+  { level: 5, name: 'Very high', caution: '—', avoid: 'All terrain' },
+];
+
+const EAWS = ['#ccff66', '#ffff00', '#ff9900', '#ff0000', '#9102ff'];
+
+const SOURCES: { name: string; what: string; href: string; licence?: string }[] = [
+  {
+    name: 'swisstopo',
+    what: 'National maps, slope classes (swissALTI3D), ski touring routes',
+    href: 'https://www.swisstopo.admin.ch',
+    licence: '© swisstopo',
+  },
+  {
+    name: 'WSL Institute for Snow and Avalanche Research SLF',
+    what: 'Avalanche bulletin, snow measuring stations (IMIS)',
+    href: 'https://www.slf.ch',
+    licence: 'CC BY 4.0',
+  },
+  {
+    name: 'Open-Meteo',
+    what: 'Weather forecast at the summit',
+    href: 'https://open-meteo.com',
+    licence: 'CC BY 4.0',
+  },
+  {
+    name: 'EAWS',
+    what: 'Avalanche warning micro-regions',
+    href: 'https://www.avalanches.org',
+    licence: 'CC BY 4.0',
+  },
+  {
+    name: 'FOEN via geo.admin.ch',
+    what: 'Wildlife rest zones',
+    href: 'https://map.geo.admin.ch',
+  },
+  {
+    name: 'Mapzen terrain tiles',
+    what: '3D terrain (AWS Open Data)',
+    href: 'https://registry.opendata.aws/terrain-tiles/',
+  },
+];
+
+export default function AboutSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  return (
+    <Modal open={open} onClose={onClose} title="About Skimanly" wide>
+      <div className="space-y-6 text-[15px] leading-relaxed text-slate-700">
+        <p>
+          Every tour is checked against today’s SLF avalanche bulletin and the terrain it crosses. The
+          tours and their terrain stay the same; the bulletin, weather and snow are live.
+        </p>
+
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-3">
+            <RiskMark cls="green" size={24} />
+            <span>
+              <strong className="font-semibold text-slate-900">Favourable</strong> — the route stays within
+              today’s limits, apart from short bits (under ~30 m) listed in the details.
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <RiskMark cls="orange" size={24} />
+            <span>
+              <strong className="font-semibold text-slate-900">Be careful</strong> — some sections need a
+              careful choice of line, or the danger is high.
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <RiskMark cls="red" size={24} />
+            <span>
+              <strong className="font-semibold text-slate-900">Not today</strong> — the route crosses
+              terrain that is too steep for today’s danger.
+            </span>
+          </div>
+        </div>
+
+        <div>
+          <h3 className="mb-2 text-[17px] font-semibold text-slate-900">How the verdict is made</h3>
+          <p>
+            Each ~30 m of the route has a known elevation, aspect and slope class. For that spot we take the
+            bulletin’s danger level for its region and elevation. If the spot is outside the bulletin’s core
+            zone (the aspects and elevations of today’s avalanche problems), the level counts one lower.
+            Slope limits then follow the SLF Graphical Reduction Method:
+          </p>
+          <div className="mt-3 overflow-hidden rounded-2xl ring-1 ring-slate-900/[0.08]">
+            <table className="w-full text-left text-[14px]">
+              <thead className="bg-slate-50 text-[13px] text-slate-500">
+                <tr>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Level
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Be careful from
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Not today from
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-900/[0.06] bg-white">
+                {GRM.map((r) => (
+                  <tr key={r.level}>
+                    <td className="px-3 py-2.5">
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[13px] font-bold ring-1 ring-inset ring-black/10"
+                          style={{ background: EAWS[r.level - 1], color: r.level >= 4 ? '#fff' : '#0f172a' }}
+                        >
+                          {r.level}
+                        </span>
+                        <span className="text-slate-900">{r.name}</span>
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">{r.caution}</td>
+                    <td className="px-3 py-2.5">{r.avoid}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3">
+            A “+” level (e.g. 3+) lowers the caution limit by one class. A tour is <em>Not today</em> when
+            about 45 m or more of it falls in the right-hand column, or at level 5. It is <em>Be careful</em>{' '}
+            when any of it does, when about 30 m or more falls in the middle column, or at level 4.
+          </p>
+          <p className="mt-3">
+            The mapped route lines are accurate to about 10–20 m. So the route’s SAC grade sets how steep the
+            route itself gets (L up to ~35°, WS ~40°, ZS ~45°, S ~50°). Where the line touches steeper ground —
+            a cliff band, a gorge side — the track passes beside it: up to level 3 that is <em>Be careful</em>{' '}
+            (stay on the gentle line and away from it), never <em>Favourable</em>. From level 4 it counts in
+            full, because large avalanches from those slopes reach the route.
+          </p>
+        </div>
+
+        <div>
+          <h3 className="mb-2 text-[17px] font-semibold text-slate-900">Data</h3>
+          <ul className="space-y-2.5">
+            {SOURCES.map((s) => (
+              <li key={s.name}>
+                <a
+                  href={s.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
+                >
+                  {s.name}
+                  <ExternalLink size={13} aria-hidden />
+                </a>
+                <span className="block text-[14px] text-slate-500">
+                  {s.what}
+                  {s.licence ? `, ${s.licence}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="rounded-2xl bg-slate-900/[0.04] p-4">
+          <h3 className="mb-2 text-[15px] font-semibold text-slate-900">Emergency</h3>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="tel:1414"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-4 font-semibold text-slate-900 ring-1 ring-slate-900/10"
+            >
+              <Phone size={16} aria-hidden /> REGA 1414
+            </a>
+            <a
+              href="tel:112"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-4 font-semibold text-slate-900 ring-1 ring-slate-900/10"
+            >
+              <Phone size={16} aria-hidden /> Europe 112
+            </a>
+          </div>
+        </div>
+
+        <p className="text-[13px] text-slate-500">
+          Decision aid based on the SLF bulletin and terrain data — not a guarantee. Always check the
+          official bulletin and judge conditions on site.
+        </p>
+      </div>
+    </Modal>
+  );
+}

@@ -1,42 +1,45 @@
-import { NextRequest, NextResponse } from 'next/server';
+/**
+ * GET /api/geocode?q=wildhorn → GeocodeResponse { results: { label, lat, lon, kind }[] }
+ * Swiss place search via GeoAdmin (swissNAMES3D gazetteer, municipalities, postcodes).
+ * Each client IP may cause only a limited number of GeoAdmin calls (memo and CDN hits don't count).
+ */
+import type { NextRequest } from 'next/server';
+import { geocode, parseGeocodeQuery } from '@/lib/server/geocode';
+import { CACHE_DAY, RateLimiter, clientIp, jsonError, jsonResponse } from '@/lib/server/http';
 
-export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const query = searchParams.get('q');
+export const dynamic = 'force-dynamic';
 
-  if (!query || query.length < 2) {
-    return NextResponse.json({ results: [] });
-  }
+/** Upstream calls per client IP; the search box is debounced, so normal typing stays well below it. */
+const UPSTREAM_PER_IP = { limit: 120, windowMs: 10 * 60_000, maxKeys: 5000 } as const;
 
-  try {
-    const url = new URL('https://api3.geo.admin.ch/rest/services/ech/SearchServer');
-    url.searchParams.set('searchText', query);
-    url.searchParams.set('type', 'locations');
-    url.searchParams.set('limit', '8');
+const upstreamLimiter = new RateLimiter(UPSTREAM_PER_IP);
 
-    const res = await fetch(url.toString());
-    if (!res.ok) {
-      throw new Error(`GeoAdmin returned ${res.status}`);
-    }
-
-    const data = await res.json();
-    const results = (data.results || []).map((r: any) => ({
-      label: stripHtml(r.attrs?.label || ''),
-      detail: r.attrs?.detail || '',
-      lat: r.attrs?.lat,
-      lon: r.attrs?.lon,
-    }));
-
-    return NextResponse.json({ results });
-  } catch (error: any) {
-    console.error('Geocode API error:', error);
-    return NextResponse.json(
-      { error: 'Failed to geocode', details: error.message },
-      { status: 502 }
-    );
+class Throttled extends Error {
+  constructor(readonly retryAfterSec: number) {
+    super('throttled');
   }
 }
 
-function stripHtml(str: string): string {
-  return str.replace(/<[^>]*>/g, '');
+export async function GET(request: NextRequest) {
+  const parsed = parseGeocodeQuery(request.nextUrl.searchParams);
+  if (!parsed.ok) return jsonError(400, parsed.error, { results: [] });
+  const ip = clientIp(request.headers);
+  try {
+    const result = await geocode(parsed.q, () => {
+      const r = upstreamLimiter.take(ip);
+      if (!r.ok) throw new Throttled(r.retryAfterSec);
+    });
+    return jsonResponse(result, CACHE_DAY);
+  } catch (err) {
+    if (err instanceof Throttled) {
+      const res = jsonError(429, 'Too many place searches. Try again in a few minutes.', {
+        results: [],
+        retryAfter: err.retryAfterSec,
+      });
+      res.headers.set('Retry-After', String(err.retryAfterSec));
+      return res;
+    }
+    console.error('[api/geocode]', (err as Error)?.message ?? err);
+    return jsonError(502, 'Place search unavailable (GeoAdmin)', { results: [] });
+  }
 }

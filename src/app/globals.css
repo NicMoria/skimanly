@@ -2,270 +2,265 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ══════════════════════════════════════ */
-/*  Base — iOS Dark Mode                  */
-/* ══════════════════════════════════════ */
-html, body {
+:root {
+  color-scheme: light;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+html,
+body {
+  height: 100%;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  height: 100%;
-  height: 100dvh;
-  font-feature-settings: 'ss01', 'ss02', 'cv01';
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  letter-spacing: -0.01em;
+  -webkit-text-size-adjust: 100%;
 }
 
-#__next, main {
-  height: 100%;
-  height: 100dvh;
+body {
+  @apply bg-slate-100 font-sans text-[15px] leading-snug text-slate-900 antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* ══════════════════════════════════════ */
-/*  Glass Card — iOS frosted glass        */
-/* ══════════════════════════════════════ */
-.glass-card {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
+/* One visible, calm focus style for keyboard users. */
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: 2px;
 }
 
-.glass-card-elevated {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  box-shadow: 0 2px 20px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-}
-
-/* ══════════════════════════════════════ */
-/*  Leaflet map fixes                     */
-/* ══════════════════════════════════════ */
-.leaflet-container {
-  z-index: 0;
-  font-family: inherit;
-}
-
-.leaflet-popup-content-wrapper {
-  border-radius: 16px !important;
-  background: rgba(28, 28, 30, 0.95) !important;
-  backdrop-filter: blur(40px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(40px) saturate(180%) !important;
-  color: #e5e5ea !important;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.5) !important;
-  border: 1px solid rgba(255,255,255,0.06) !important;
-}
-.leaflet-popup-content {
-  margin: 12px 16px !important;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.leaflet-popup-tip {
-  background: rgba(28, 28, 30, 0.95) !important;
-}
-
-.leaflet-tooltip.route-tooltip {
-  background: rgba(28, 28, 30, 0.95);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #f2f2f7;
-  padding: 6px 12px;
-  font-size: 12px;
-  border-radius: 10px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.4);
-}
-
-/* ══════════════════════════════════════ */
-/*  Scrollbar — minimal                   */
-/* ══════════════════════════════════════ */
-.chat-scroll::-webkit-scrollbar {
-  width: 3px;
-}
-.chat-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.chat-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255,255,255,0.06);
-  border-radius: 3px;
-}
-.chat-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255,255,255,0.12);
-}
-
-/* ══════════════════════════════════════ */
-/*  Layer control                         */
-/* ══════════════════════════════════════ */
-.layer-control {
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-}
-
-/* ══════════════════════════════════════ */
-/*  Animations                            */
-/* ══════════════════════════════════════ */
-@keyframes risk-pulse {
-  0%, 100% { opacity: 0.6; }
-  50% { opacity: 0.9; }
-}
-.risk-pulse {
-  animation: risk-pulse 2s ease-in-out infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-.spinner {
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes fade-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.fade-up {
-  animation: fade-up 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes slide-up {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.slide-up {
-  animation: slide-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* ── Tour entry ── */
-.tour-entry {
-  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* ══════════════════════════════════════ */
-/*  iOS Safe areas                        */
-/* ══════════════════════════════════════ */
-.safe-area-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-.safe-area-top {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-
-.ios-scroll {
-  -webkit-overflow-scrolling: touch;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-}
-
-/* ══════════════════════════════════════ */
-/*  Mobile full-screen overlay            */
-/* ══════════════════════════════════════ */
-.mobile-panel-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 100vh;
-  height: 100dvh;
-  z-index: 2000;
-  display: flex;
-  flex-direction: column;
-  background: #000000;
-}
-
-/* ══════════════════════════════════════ */
-/*  Bottom nav — iOS tab bar              */
-/* ══════════════════════════════════════ */
-.mobile-bottom-nav {
-  background: rgba(0, 0, 0, 0.88);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  border-top: 0.5px solid rgba(255, 255, 255, 0.04);
-}
-
-/* ══════════════════════════════════════ */
-/*  Mobile-specific adjustments           */
-/* ══════════════════════════════════════ */
-@media (max-width: 767px) {
-  .leaflet-control-zoom {
-    margin-bottom: 72px !important;
-    margin-right: 8px !important;
+@layer components {
+  /* Frosted panel used by everything that floats over the map. */
+  .glass {
+    @apply bg-white/85 shadow-float ring-1 ring-slate-900/5 backdrop-blur-xl backdrop-saturate-150;
   }
-
-  .leaflet-control-zoom a {
-    width: 36px !important;
-    height: 36px !important;
-    line-height: 36px !important;
-    font-size: 18px !important;
-    background: rgba(0, 0, 0, 0.88) !important;
-    backdrop-filter: blur(20px) !important;
-    -webkit-backdrop-filter: blur(20px) !important;
-    border-color: rgba(255,255,255,0.06) !important;
-    color: rgba(255,255,255,0.7) !important;
-    border-radius: 10px !important;
+  .glass-strong {
+    @apply bg-white/95 ring-1 ring-slate-900/5 backdrop-blur-xl backdrop-saturate-150;
   }
-
-  .layer-control label {
-    padding: 6px 0;
+  .tabular {
+    font-variant-numeric: tabular-nums;
   }
-
-  .leaflet-bottom.leaflet-left {
-    bottom: 56px !important;
+  .no-scrollbar {
+    scrollbar-width: none;
   }
-}
-
-/* ══════════════════════════════════════ */
-/*  Landscape mode                        */
-/* ══════════════════════════════════════ */
-@media (max-width: 767px) and (orientation: landscape) {
-  .mobile-bottom-nav {
-    padding-top: 2px;
-    padding-bottom: 2px;
-  }
-  .mobile-bottom-nav button {
-    padding-top: 4px;
-    padding-bottom: 4px;
-  }
-  .mobile-bottom-nav .nav-label {
+  .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+}
 
-  .leaflet-control-zoom {
-    margin-bottom: 52px !important;
-  }
-  .leaflet-bottom.leaflet-left {
-    bottom: 40px !important;
-  }
+/* Calm placeholder behind the map while the map bundle loads. */
+.map-placeholder {
+  background:
+    radial-gradient(120% 80% at 20% 10%, rgba(255, 255, 255, 0.9), transparent 60%),
+    radial-gradient(90% 70% at 85% 30%, rgba(224, 242, 254, 0.9), transparent 65%),
+    linear-gradient(180deg, #eef4f9 0%, #e6edf3 55%, #dfe7ee 100%);
+}
 
-  .mobile-panel-header {
-    padding-top: 6px;
-    padding-bottom: 6px;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
-/* ══════════════════════════════════════ */
-/*  Danger badge                          */
-/* ══════════════════════════════════════ */
-.danger-badge {
-  display: inline-flex;
+/* ───────────── First-visit intro (src/components/IntroSplash.tsx) ─────────────
+   Timeline (s): dawn + skin track 0.2–1.25 · summit 1.22 · carve 1.3–2.0 · name 1.85 · tag 2.2 · lift-off 2.75–3.35.
+   Keep INTRO_TOTAL_MS in src/lib/intro.ts ≥ the end of the lift-off. */
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  color: white;
-  padding: 0 6px;
-}
-
-/* ══════════════════════════════════════ */
-/*  Line clamp utility                    */
-/* ══════════════════════════════════════ */
-.line-clamp-2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  gap: clamp(16px, 4vh, 36px);
+  padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom);
   overflow: hidden;
+  background: linear-gradient(180deg, #0b1626 0%, #12233b 55%, #1a2f4c 100%);
+  color: #eef3f8;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
+  animation: intro-exit 600ms cubic-bezier(0.32, 0.72, 0, 1) 2750ms forwards;
+}
+.intro::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(70% 42% at 56% 30%, rgba(255, 150, 110, 0.3), transparent 70%);
+  animation: intro-fade-in 1300ms ease-out 200ms both;
+}
+.intro.is-skipping {
+  /* Keep the lift-off in the list (same name and timing) so a tap during it fades from where it is, not from the top. */
+  animation:
+    intro-exit 600ms cubic-bezier(0.32, 0.72, 0, 1) 2750ms forwards,
+    intro-skip 300ms ease-out forwards;
+}
+html.intro-seen .intro {
+  display: none;
+}
+.intro-art {
+  position: relative;
+  width: min(92vw, 440px);
+  /* Short (landscape) screens: also limit by height so the peak, name and tagline all fit (400:320 artwork). */
+  width: min(92vw, 440px, max(140px, calc((100svh - 200px) * 1.25)));
+  height: auto;
+  overflow: visible;
+  animation: intro-rise 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.intro-stars {
+  animation: intro-stars 1200ms ease-in 500ms forwards;
+}
+.intro-glow {
+  animation: intro-fade-in 1300ms ease-out 200ms both;
+}
+.intro-skin-reveal,
+.intro-carve,
+.intro-underline path {
+  stroke-dasharray: 1 1.1;
+  stroke-dashoffset: 1.05;
+}
+.intro-skin-reveal {
+  animation: intro-draw 950ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 300ms forwards;
+}
+.intro-burst {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: intro-burst 650ms ease-out 1220ms forwards;
+}
+/* Gravity: the descent accelerates. */
+.intro-carve {
+  animation: intro-draw 700ms cubic-bezier(0.5, 0, 0.75, 0.35) 1300ms forwards;
+}
+.intro-word {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(82vw, 330px);
+}
+.intro-name {
+  padding: 0 0.14em;
+  font-size: clamp(44px, 14vw, 68px);
+  font-style: italic;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #f4f7fb;
+  text-shadow: 0 2px 28px rgba(255, 138, 91, 0.28);
+  animation: intro-wipe 550ms cubic-bezier(0.22, 1, 0.36, 1) 1850ms both;
+}
+.intro-underline {
+  width: 100%;
+  height: 12px;
+  margin-top: 6px;
+}
+.intro-underline path {
+  animation: intro-draw 550ms cubic-bezier(0.22, 1, 0.36, 1) 1850ms forwards;
+}
+.intro-tag {
+  margin-top: 14px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgba(238, 243, 248, 0.72);
+  animation: intro-up 450ms ease-out 2200ms both;
+}
+@keyframes intro-exit {
+  from {
+    transform: translateY(0);
+    border-radius: 0;
+    visibility: visible;
+  }
+  to {
+    transform: translateY(-100%);
+    border-radius: 0 0 40px 40px;
+    visibility: hidden;
+  }
+}
+@keyframes intro-skip {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@keyframes intro-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes intro-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes intro-stars {
+  to {
+    opacity: 0.15;
+  }
+}
+@keyframes intro-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes intro-burst {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+/* Negative insets keep the text glow unclipped once revealed. */
+@keyframes intro-wipe {
+  from {
+    clip-path: inset(-40% 100% -40% -20%);
+    transform: translateX(-8px);
+  }
+  to {
+    clip-path: inset(-40% -20% -40% -20%);
+    transform: none;
+  }
+}
+@keyframes intro-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro {
+    display: none;
+  }
 }

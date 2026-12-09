@@ -1,49 +1,49 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
+import { INTRO_HEAD_SCRIPT } from '@/lib/intro';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Skitour Planer — Swiss Ski Mountaineering',
-  description: 'Plan safe weekend ski tours in Switzerland with AI-powered route planning, avalanche bulletins, and swisstopo maps.',
-  viewport: {
-    width: 'device-width',
-    initialScale: 1,
-    maximumScale: 1,
-    userScalable: false,
-    viewportFit: 'cover',
+  metadataBase: new URL('https://skimanly.com'),
+  title: 'Skimanly — Swiss ski tours & avalanche risk',
+  description:
+    'Swiss ski tours rated against today’s SLF avalanche bulletin and the terrain, with live weather and snow.',
+  applicationName: 'Skimanly',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'Skimanly',
+    statusBarStyle: 'default',
   },
-  themeColor: '#000000',
+  icons: {
+    icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180' }],
+  },
+  formatDetection: { telephone: false },
+  openGraph: {
+    title: 'Skimanly — Swiss ski tours & avalanche risk',
+    description: 'Swiss ski tours rated against today’s SLF avalanche bulletin and the terrain.',
+    url: 'https://skimanly.com',
+    siteName: 'Skimanly',
+    type: 'website',
+  },
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+// No maximum-scale lock: text stays pinch-zoomable, the map handles its own gestures.
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#ffffff',
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    // The head script may add `intro-seen` before hydration (returning visitor / reduced motion).
+    <html lang="en" suppressHydrationWarning>
       <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-        <link rel="preconnect" href="https://unpkg.com" />
-        <link
-          rel="stylesheet"
-          href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
-          crossOrigin=""
-        />
+        <script dangerouslySetInnerHTML={{ __html: INTRO_HEAD_SCRIPT }} />
       </head>
-      <body
-        className="bg-black text-white/90 overflow-hidden"
-        style={{
-          height: '100dvh',
-          minHeight: '100dvh',
-          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif",
-        }}
-      >
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

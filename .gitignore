@@ -33,3 +33,9 @@ next-env.d.ts
 # build artifacts — large GeoPackage files
 scripts/*.gpkg
 scripts/*.gpkg.zip
+
+# tour build cache (downloaded tiles, gpkg)
+scripts/.cache/
+
+# local preview config for Claude Code
+.claude/launch.json

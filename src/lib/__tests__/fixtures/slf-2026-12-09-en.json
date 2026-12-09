@@ -1,0 +1,1349 @@
+{
+ "bulletins": [
+  {
+   "bulletinID": "5fe756c2-c8a7-4ac2-a597-a918da848469",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-1243",
+     "name": "Schreckhorn"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "high",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "minus"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "The danger exists in particular in alpine snow sports terrain. <br/> The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Many medium-sized and, in many cases, large natural avalanches are to be expected. Remotely triggered avalanches are possible. <br/> The conditions are dangerous for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "high",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "2200"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "minus",
+       "coreZoneText": "Danger level \"high\" (4-) in west to northeast to southeast facing aspects above 2200m.",
+       "problemID": "394"
+      }
+     }
+    },
+    {
+     "comment": "The danger exists in particular in alpine snow sports terrain. <br/> The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Many medium-sized and, in many cases, large natural avalanches are to be expected. Remotely triggered avalanches are possible. <br/> The conditions are dangerous for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "high",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "2200"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "minus",
+       "coreZoneText": "Danger level \"high\" (4-) in west to northeast to southeast facing aspects above 2200m.",
+       "problemID": "395"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "394",
+        "395"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "high",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "high",
+        "customData": {
+         "CH": {
+          "subdivision": "neutral"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: Below 1010&nbsp;m to 1340&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -1&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 39&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 55&nbsp;cm</li><li>Wind speed: 65&nbsp;km/h</li><li>Wind direction: NW</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 1010&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.9&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 34&nbsp;km/h</li><li>Wind direction: NW</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 1010&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 1.9&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 4&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 8&nbsp;cm</li><li>Wind speed: 49&nbsp;km/h</li><li>Wind direction: NW</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair-weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, there is partly surface hoar. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nOn shady slopes above around 2600 m, a layer of coarse-grained, weak old snow lies at the snow base. There, fractures in the deep old snow are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The large quantity of fresh snow and the wind slabs that are being formed by the strong to storm force northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Natural avalanches are to be expected, even very large ones. Avalanches can reach valley bottoms and endanger exposed transportation routes. <br/> The conditions are very dangerous for backcountry touring and other off-piste activities."
+    }
+   ]
+  },
+  {
+   "bulletinID": "d091467e-1a20-4cba-931a-6e00bd8947ad",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-1213",
+     "name": "Hohgant"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "considerable",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "plus"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. <br/> Even single backcountry tourers or freeriders can release avalanches easily. Remotely triggered and natural avalanches are to be expected. These can reach large size. <br/> The conditions are critical for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"considerable\" (3+) in southwest to north to southeast facing aspects above 1600m.",
+       "problemID": "488"
+      }
+     }
+    },
+    {
+     "comment": "The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. <br/> Even single backcountry tourers or freeriders can release avalanches easily. Remotely triggered and natural avalanches are to be expected. These can reach large size. <br/> The conditions are critical for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"considerable\" (3+) in southwest to north to southeast facing aspects above 1600m.",
+       "problemID": "489"
+      }
+     }
+    },
+    {
+     "comment": "As a consequence of the rain moist and wet avalanches are to be expected. These can reach medium size.",
+     "dangerRatingValue": "moderate",
+     "validTimePeriod": "all_day",
+     "problemType": "wet_snow",
+     "elevation": {
+      "upperBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "coreZoneText": "Danger level \"moderate\" (2) in west to north to east facing aspects below 1600m.",
+       "problemID": "490"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "488",
+        "489"
+       ],
+       "title": "Dry avalanches"
+      },
+      {
+       "category": "wet",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "wet_snow"
+       ],
+       "problemIDs": [
+        "490"
+       ],
+       "title": "Wet-snow avalanches"
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "plus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "high",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: 1100 to 1510&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -0.9&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 2000&nbsp;m: 21&nbsp;cm</li><li>Wind speed: 26&nbsp;km/h</li><li>Wind direction: W</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 550&nbsp;m to 600&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.9&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 9&nbsp;km/h</li><li>Wind direction: NE</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 550&nbsp;m to 830&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 0.5&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: 1&nbsp;cm</li><li>Fresh snow at 2000&nbsp;m: 1&nbsp;cm</li><li>Wind speed: 18&nbsp;km/h</li><li>Wind direction: SW</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair-weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, there is partly surface hoar. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nOn shady slopes above around 2600 m, a layer of coarse-grained, weak old snow lies at the snow base. There, fractures in the deep old snow are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The danger exists in particular in alpine snow sports terrain. <br/> The large quantity of fresh snow and the wind slabs that are being formed by the strong to storm force northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Many medium-sized and, in many cases, large natural avalanches are to be expected. Remotely triggered avalanches are possible. <br/> The conditions are dangerous for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger."
+    }
+   ]
+  },
+  {
+   "bulletinID": "fb08b9c5-d32b-4335-a4d8-3a1f9f7edc9a",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-1223",
+     "name": "Wildhorn"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "considerable",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "plus"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. <br/> Even single backcountry tourers or freeriders can release avalanches easily. Remotely triggered and natural avalanches are to be expected. These can reach large size. <br/> The conditions are critical for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"considerable\" (3+) in southwest to north to southeast facing aspects above 1600m.",
+       "problemID": "309"
+      }
+     }
+    },
+    {
+     "comment": "The large quantity of fresh snow and the wind slabs that are being formed by the strong northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. <br/> Even single backcountry tourers or freeriders can release avalanches easily. Remotely triggered and natural avalanches are to be expected. These can reach large size. <br/> The conditions are critical for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"considerable\" (3+) in southwest to north to southeast facing aspects above 1600m.",
+       "problemID": "310"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "309",
+        "310"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "plus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "high",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "moderate"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "moderate"
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: Below 1250&nbsp;m to 1490&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -0.8&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: 11&nbsp;cm</li><li>Fresh snow at 2500&nbsp;m: 25&nbsp;cm</li><li>Wind speed: 32&nbsp;km/h</li><li>Wind direction: W</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 1250&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.7&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 2500&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 16&nbsp;km/h</li><li>Wind direction: E</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 1250&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 1.2&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: 1&nbsp;cm</li><li>Fresh snow at 2500&nbsp;m: 3&nbsp;cm</li><li>Wind speed: 23&nbsp;km/h</li><li>Wind direction: N</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair-weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, there is partly surface hoar. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nOn shady slopes above around 2600 m, a layer of coarse-grained, weak old snow lies at the snow base. There, fractures in the deep old snow are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The danger exists in particular in alpine snow sports terrain. <br/> The large quantity of fresh snow and the wind slabs that are being formed by the strong to storm force northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Many medium-sized and, in many cases, large natural avalanches are to be expected. Remotely triggered avalanches are possible. <br/> The conditions are dangerous for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger."
+    }
+   ]
+  },
+  {
+   "bulletinID": "4fc3a44a-aaaf-4e0a-9828-a2dd3bed92f9",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-1112",
+     "name": "Pays d'Enhaut"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "considerable",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "neutral"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "The fresh snow and in particular the wind slabs that are being formed by the sometimes strong westerly wind will be deposited on the unfavourable surface of an old snowpack. Single winter sport participants can release avalanches easily, including medium-sized ones. Whumpfing sounds can indicate the danger. <br/> Backcountry touring and other off-piste activities call for experience in the assessment of avalanche danger and caution.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "1800"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "S",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "neutral",
+       "coreZoneText": "Danger level \"considerable\" (3=) in all aspects above 1800m.",
+       "problemID": "272"
+      }
+     }
+    },
+    {
+     "comment": "The fresh snow and in particular the wind slabs that are being formed by the sometimes strong westerly wind will be deposited on the unfavourable surface of an old snowpack. Single winter sport participants can release avalanches easily, including medium-sized ones. Whumpfing sounds can indicate the danger. <br/> Backcountry touring and other off-piste activities call for experience in the assessment of avalanche danger and caution.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "1800"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "S",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "neutral",
+       "coreZoneText": "Danger level \"considerable\" (3=) in all aspects above 1800m.",
+       "problemID": "273"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "272",
+        "273"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "neutral"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "high",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: 1130 to 1500&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -0.9&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 2000&nbsp;m: 20&nbsp;cm</li><li>Wind speed: 25&nbsp;km/h</li><li>Wind direction: W</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 870&nbsp;m to 1360&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.9&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 12&nbsp;km/h</li><li>Wind direction: NE</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 870&nbsp;m to 1020&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 0.9&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 2000&nbsp;m: 2&nbsp;cm</li><li>Wind speed: 9&nbsp;km/h</li><li>Wind direction: W</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, surface hoar is present in places. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nFractures in deep layers of the old snow are scarcely to be expected.\n"
+   },
+   "tendency": [
+    {
+     "comment": "The danger exists in particular in alpine snow sports terrain. <br/> The large quantity of fresh snow and the wind slabs that are being formed by the strong to storm force northwesterly wind will be deposited on the unfavourable surface of an old snowpack. In isolated cases avalanches can also be triggered in near-ground layers. This applies in particular on very steep shady slopes above approximately 2600 m. Many medium-sized and, in many cases, large natural avalanches are to be expected. Remotely triggered avalanches are possible. <br/> The conditions are dangerous for backcountry touring and other off-piste activities. Whumpfing sounds and the formation of shooting cracks when stepping on the snowpack serve as an alarm indicating the danger."
+    }
+   ]
+  },
+  {
+   "bulletinID": "2854e177-0cce-40d8-9618-55e55f958999",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-4116",
+     "name": "Haut Val de Bagnes"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "considerable",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "minus"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "The new snow and wind slabs will be deposited on the unfavourable surface of an old snowpack. Avalanches can in some places be released by people and reach medium size. Additionally in isolated cases avalanches can also penetrate near-ground layers of the snowpack and reach large size. This applies in particular on very steep shady slopes above approximately 2600 m. Experience in the assessment of avalanche danger is required.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "1800"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "minus",
+       "coreZoneText": "Danger level \"considerable\" (3-) in west to northeast to southeast facing aspects above 1800m.",
+       "problemID": "427"
+      }
+     }
+    },
+    {
+     "comment": "The new snow and wind slabs will be deposited on the unfavourable surface of an old snowpack. Avalanches can in some places be released by people and reach medium size. Additionally in isolated cases avalanches can also penetrate near-ground layers of the snowpack and reach large size. This applies in particular on very steep shady slopes above approximately 2600 m. Experience in the assessment of avalanche danger is required.",
+     "dangerRatingValue": "considerable",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "1800"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "minus",
+       "coreZoneText": "Danger level \"considerable\" (3-) in west to northeast to southeast facing aspects above 1800m.",
+       "problemID": "428"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "427",
+        "428"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "plus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: Below 1220&nbsp;m to 1550&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -0.9&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 15&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 14&nbsp;cm</li><li>Wind speed: 64&nbsp;km/h</li><li>Wind direction: N</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 1220&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.6&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 27&nbsp;km/h</li><li>Wind direction: NE</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 1220&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 1.4&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 1&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 2&nbsp;cm</li><li>Wind speed: 53&nbsp;km/h</li><li>Wind direction: N</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair-weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, there is partly surface hoar. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nOn shady slopes above around 2600 m, a layer of coarse-grained, weak old snow lies at the snow base. There, fractures in the deep old snow are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The avalanche danger will increase. Even single winter sport participants can release avalanches in many places. These can also be triggered in deep layers and reach dangerously large size. Natural avalanches are to be expected. The conditions are critical for backcountry touring and other off-piste activities."
+    }
+   ]
+  },
+  {
+   "bulletinID": "0c897629-e5f0-4e08-a180-87ef6e2fcf0b",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-4222",
+     "name": "Zermatt"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "moderate",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "plus"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "As a consequence of a sometimes storm force northwesterly wind, further wind slabs will form. These can be released easily. They are to be avoided in steep terrain. Apart from the danger of being buried, restraint should be exercised as well in view of the danger of avalanches sweeping people along and giving rise to falls. <br/> Additionally in isolated cases avalanches can be released in the old snowpack and reach medium size. Caution is to be exercised on very steep shady slopes above approximately 2600 m.",
+     "dangerRatingValue": "moderate",
+     "validTimePeriod": "all_day",
+     "problemType": "wind_slab",
+     "elevation": {
+      "lowerBound": "2000"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "S",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"moderate\" (2+) in all aspects above 2000m.",
+       "problemID": "291"
+      }
+     }
+    },
+    {
+     "comment": "As a consequence of a sometimes storm force northwesterly wind, further wind slabs will form. These can be released easily. They are to be avoided in steep terrain. Apart from the danger of being buried, restraint should be exercised as well in view of the danger of avalanches sweeping people along and giving rise to falls. <br/> Additionally in isolated cases avalanches can be released in the old snowpack and reach medium size. Caution is to be exercised on very steep shady slopes above approximately 2600 m.",
+     "dangerRatingValue": "moderate",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "2000"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "S",
+      "SW",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "plus",
+       "coreZoneText": "Danger level \"moderate\" (2+) in all aspects above 2000m.",
+       "problemID": "292"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "wind_slab",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "291",
+        "292"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "plus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "plus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "minus"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: Below 1560&nbsp;m to 1760&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 3.1&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 1&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 12&nbsp;cm</li><li>Wind speed: 65&nbsp;km/h</li><li>Wind direction: NW</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 1560&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 1.9&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 36&nbsp;km/h</li><li>Wind direction: NW</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 1560&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.1&nbsp;°C</li><li>Fresh snow at 2000&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 3000&nbsp;m: 1&nbsp;cm</li><li>Wind speed: 49&nbsp;km/h</li><li>Wind direction: NW</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "The snow depths are below average for the time of year. Snow sports in backcountry terrain are possible at best on smooth ground.\nDuring the fine-weather period that has just ended, especially on shady slopes, the snow surface and in some places the entire snowpack became faceted and loose. This also applies below the tree line. In addition, surface hoar is present in some places. The wind drifted snow will therefore be deposited on a weak old snow surface.\nEspecially on shady slopes with smooth ground, above approximately 2600 m there is a cohesive layer of coarse-grained, weak old snow at the snow base. There, fractures in the old snow near the ground are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The avalanche danger will increase. Even single winter sport participants can release avalanches in many places. These can also be triggered in deep layers and reach dangerously large size. Natural avalanches are to be expected. The conditions are critical for backcountry touring and other off-piste activities."
+    }
+   ]
+  },
+  {
+   "bulletinID": "b27f298e-63b6-4bc9-8c95-69ab5c5977eb",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-1122",
+     "name": "Gruyère"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "moderate",
+     "validTimePeriod": "all_day",
+     "customData": {
+      "CH": {
+       "subdivision": "neutral"
+      }
+     }
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "As a consequence of new snow and a moderate to strong northwesterly wind, avalanche prone wind slabs will form above the tree line. The avalanche prone locations are to be found in gullies and bowls, and behind abrupt changes in the terrain. Careful route selection is required.",
+     "dangerRatingValue": "moderate",
+     "validTimePeriod": "all_day",
+     "problemType": "new_snow",
+     "elevation": {
+      "lowerBound": "1400"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "subdivision": "neutral",
+       "coreZoneText": "Danger level \"moderate\" (2=) in west to north to east facing aspects above 1400m.",
+       "problemID": "396"
+      }
+     }
+    },
+    {
+     "comment": "As a consequence of the rain moist and wet avalanches are to be expected. These can reach medium size.",
+     "dangerRatingValue": "moderate",
+     "validTimePeriod": "all_day",
+     "problemType": "wet_snow",
+     "elevation": {
+      "upperBound": "1600"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "coreZoneText": "Danger level \"moderate\" (2) in west to north to east facing aspects below 1600m.",
+       "problemID": "397"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "new_snow"
+       ],
+       "problemIDs": [
+        "396"
+       ],
+       "title": "Dry avalanches"
+      },
+      {
+       "category": "wet",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "wet_snow"
+       ],
+       "problemIDs": [
+        "397"
+       ],
+       "title": "Wet-snow avalanches"
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "moderate"
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "considerable",
+        "customData": {
+         "CH": {
+          "subdivision": "neutral"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: 1220 to 1610&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: -0.5&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 1500&nbsp;m: Sleet</li><li>Wind speed: 28&nbsp;km/h</li><li>Wind direction: SW</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: Below 600&nbsp;m to 1210&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 3.4&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 1500&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 7&nbsp;km/h</li><li>Wind direction: NE</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: Below 600&nbsp;m to 1140&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 0.7&nbsp;°C</li><li>Fresh snow at 1000&nbsp;m: Rain</li><li>Fresh snow at 1500&nbsp;m: 1&nbsp;cm</li><li>Wind speed: 15&nbsp;km/h</li><li>Wind direction: SW</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "During the fair weather period that has just ended, the snow surface became faceted and loose, especially on shady slopes. This also applies below the tree line. In addition, surface hoar is present in places. New and wind-drifted snow will thus be deposited on a weak old snow surface.\nFractures in deep layers of the old snow are scarcely to be expected.\n"
+   },
+   "tendency": [
+    {
+     "comment": "The danger of dry avalanches will increase markedly. Even single winter sport participants can release avalanches. Backcountry touring and other off-piste activities call for experience in the assessment of avalanche danger and caution."
+    }
+   ]
+  },
+  {
+   "bulletinID": "326a0334-9a90-40b0-8d13-9b07bf9179e3",
+   "lang": "en",
+   "validTime": {
+    "startTime": "2026-12-09T16:00:00Z",
+    "endTime": "2026-12-10T16:00:00Z"
+   },
+   "nextUpdate": "2026-12-10T07:00:00Z",
+   "unscheduled": false,
+   "regions": [
+    {
+     "regionID": "CH-6121",
+     "name": "Lower Valle Maggia"
+    }
+   ],
+   "dangerRatings": [
+    {
+     "mainValue": "low",
+     "validTimePeriod": "all_day"
+    }
+   ],
+   "avalancheProblems": [
+    {
+     "comment": "In isolated cases avalanches can be released in the old snowpack. They can reach medium size. Apart from the danger of being buried, restraint should be exercised as well in view of the danger of avalanches sweeping people along and giving rise to falls. <br/> As a consequence of a strong northerly wind, mostly small wind slabs will form at elevated altitudes. These are to be avoided in extreme terrain.",
+     "dangerRatingValue": "low",
+     "validTimePeriod": "all_day",
+     "problemType": "wind_slab",
+     "elevation": {
+      "lowerBound": "2200"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "coreZoneText": "Danger level \"low\" (1) in west to northeast to southeast facing aspects above 2200m.",
+       "problemID": "287"
+      }
+     }
+    },
+    {
+     "comment": "In isolated cases avalanches can be released in the old snowpack. They can reach medium size. Apart from the danger of being buried, restraint should be exercised as well in view of the danger of avalanches sweeping people along and giving rise to falls. <br/> As a consequence of a strong northerly wind, mostly small wind slabs will form at elevated altitudes. These are to be avoided in extreme terrain.",
+     "dangerRatingValue": "low",
+     "validTimePeriod": "all_day",
+     "problemType": "persistent_weak_layers",
+     "elevation": {
+      "lowerBound": "2200"
+     },
+     "aspects": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "W",
+      "NW"
+     ],
+     "customData": {
+      "CH": {
+       "coreZoneText": "Danger level \"low\" (1) in west to northeast to southeast facing aspects above 2200m.",
+       "problemID": "288"
+      }
+     }
+    }
+   ],
+   "customData": {
+    "CH": {
+     "aggregation": [
+      {
+       "category": "dry",
+       "validTimePeriod": "all_day",
+       "problemTypes": [
+        "wind_slab",
+        "persistent_weak_layers"
+       ],
+       "problemIDs": [
+        "287",
+        "288"
+       ]
+      }
+     ],
+     "dangerRatingEvolution": [
+      {
+       "date": "2026-12-10",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-11",
+       "dangerRating": {
+        "mainValue": "moderate",
+        "customData": {
+         "CH": {
+          "subdivision": "neutral"
+         }
+        }
+       }
+      },
+      {
+       "date": "2026-12-09",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-08",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-07",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      },
+      {
+       "date": "2026-12-06",
+       "dangerRating": {
+        "mainValue": "low"
+       }
+      }
+     ]
+    }
+   },
+   "publicationTime": "2026-12-09T16:00:00Z",
+   "weatherForecast": {
+    "comment": "<h2>09.12. 17:00 – 10.12. 17:00</h2><ul><li>Snowfall limit: 1380 to 1700&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 2.1&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: Sleet</li><li>Fresh snow at 2500&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 40&nbsp;km/h</li><li>Wind direction: N</li></ul>"
+   },
+   "weatherReview": {
+    "comment": "<h2>07.12. 17:00 – 08.12. 17:00</h2><ul><li>Snowfall limit: 720 to 1260&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 5&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: 0&nbsp;cm</li><li>Fresh snow at 2500&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 25&nbsp;km/h</li><li>Wind direction: N</li></ul><h2>08.12. 17:00 – 09.12. 17:00</h2><ul><li>Snowfall limit: 1100 to 1540&nbsp;m</li><li>Maximum temperature at 2000&nbsp;m: 4.2&nbsp;°C</li><li>Fresh snow at 1500&nbsp;m: Sleet</li><li>Fresh snow at 2500&nbsp;m: 0&nbsp;cm</li><li>Wind speed: 35&nbsp;km/h</li><li>Wind direction: NW</li></ul>"
+   },
+   "snowpackStructure": {
+    "comment": "The snow depths are below average for the time of year. Snow sports in backcountry terrain are possible at best on smooth ground.\nDuring the fine-weather period that has just ended, especially on shady slopes, the snow surface and in some places the entire snowpack became faceted and loose. This also applies below the tree line. In addition, surface hoar is present in some places. The wind drifted snow will therefore be deposited on a weak old snow surface.\nEspecially on shady slopes with smooth ground, above approximately 2600 m there is a cohesive layer of coarse-grained, weak old snow at the snow base. There, fractures in the old snow near the ground are also possible."
+   },
+   "tendency": [
+    {
+     "comment": "The fresh wind slabs are to be evaluated with care and prudence. Careful route selection is required."
+    }
+   ]
+  }
+ ],
+ "customData": {
+  "CH": {
+   "base": "8353e5d8-3ce8-4dae-9c44-ddea6cfa6267-211"
+  }
+ }
+}
