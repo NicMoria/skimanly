@@ -21,6 +21,7 @@
 npm-debug.log*
 
 # local env files
+.env
 .env*.local
 
 # vercel
@@ -37,5 +38,6 @@ scripts/*.gpkg.zip
 # tour build cache (downloaded tiles, gpkg)
 scripts/.cache/
 
-# local preview config for Claude Code
+# local Claude Code config
 .claude/launch.json
+.claude/settings.local.json
