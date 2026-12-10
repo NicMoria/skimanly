@@ -17,6 +17,8 @@ import {
   minZoomFor,
   pointFC,
   rampExpression,
+  routeLineFeatures,
+  sectionIds,
   snowToGeoJSON,
   solidStops,
   toursToGeoJSON,
@@ -27,9 +29,9 @@ import {
 import { MapUnavailable } from '../Overlays';
 import { DONUT_PREFIX, PIXEL_RATIO, drawDonut } from './images';
 import {
-  BASE_LAYERS,
   GLYPH_PREFIX,
   L,
+  NET_MIN_ZOOM,
   OVERLAY_LAYERS,
   S,
   SLF_ATTR,
@@ -44,6 +46,8 @@ const SIDE_INSET = 56;
 const ROUTE_DRAW_MS = 1300;
 const PITCH_3D = 55;
 const REGIONS_URL = '/data/regions.geojson';
+/** Route lines handed to the map worker per idle slot (see the route network effect). */
+const LINES_BATCH = 400;
 
 type GeoJSONSource = maplibregl.GeoJSONSource;
 const NO_ALTS: MapAltRoute[] = [];
@@ -122,7 +126,6 @@ export default function TourMap(props: TourMapProps) {
     tours,
     selectedId,
     selected,
-    baseStyle,
     overlays,
     terrain3d,
     snowStations,
@@ -437,7 +440,7 @@ export default function TourMap(props: TourMapProps) {
     try {
       map = new maplibregl.Map({
         container: el,
-        style: buildStyle(p.baseStyle, p.overlays),
+        style: buildStyle(p.overlays),
         center: CH_CENTER,
         zoom: Math.max(minZoom, initialZoomFor(w, h, TOP_INSET / 2, pb)),
         minZoom,
@@ -515,11 +518,41 @@ export default function TourMap(props: TourMapProps) {
       [pt.x + r, pt.y + r],
     ];
     const tapLayers = () => TAP_LAYERS.filter((id) => map.getLayer(id));
+    const linesOn = () =>
+      !!map.getLayer(L.netHit) &&
+      map.getLayoutProperty(L.netHit, 'visibility') !== 'none' &&
+      map.getZoom() >= NET_MIN_ZOOM;
+
+    /**
+     * A tap on the route network: the line(s) right under the finger (a tighter box than for points, so a tap
+     * next to a line still counts as an empty-map tap). One route opens directly; several (shared approaches)
+     * go to the picker. Tapping only the open route keeps it open.
+     */
+    const tapLines = (pt: maplibregl.Point): boolean => {
+      if (!linesOn()) return false;
+      const feats = map.queryRenderedFeatures(hitBox(pt, coarse ? 6 : 2), { layers: [L.netHit] });
+      const ids: string[] = [];
+      for (const f of feats) {
+        const id = f.properties?.id;
+        if (typeof id === 'string' && !ids.includes(id)) ids.push(id);
+      }
+      if (!ids.length) return false;
+      const p = propsRef.current;
+      if (ids.length === 1) {
+        if (ids[0] !== p.selectedId) p.onSelectTour(ids[0]);
+        return true;
+      }
+      if (p.onPickRoutes) p.onPickRoutes(ids);
+      else p.onSelectTour(ids.find((id) => id !== p.selectedId) ?? ids[0]);
+      return true;
+    };
 
     map.on('click', (e: maplibregl.MapMouseEvent) => {
-      const feats = map.queryRenderedFeatures(hitBox(e.point, coarse ? 18 : 7), { layers: tapLayers() });
+      const feats = map.queryRenderedFeatures(hitBox(e.point, coarse ? 18 : 7), {
+        layers: tapLayers().filter((id) => id !== L.netHit),
+      });
       if (!feats.length) {
-        propsRef.current.onMapClick?.();
+        if (!tapLines(e.point)) propsRef.current.onMapClick?.();
         return;
       }
       // Nearest feature wins; on a tie prefer selected > summit > other route > cluster.
@@ -682,6 +715,60 @@ export default function TourMap(props: TourMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, alternatives, selectedId]);
 
+  // ─────────────── route network ───────────────
+
+  // The ~6,000 lines go to the map worker in small batches when the page is idle: one setData of all of them is a
+  // single long main-thread task (decode + structured clone, ~70 ms on a laptop, several times that on a phone).
+  const lines = props.lines;
+  useEffect(() => {
+    const map = getLive();
+    const src = map?.getSource(S.lines) as GeoJSONSource | undefined;
+    if (!src) return;
+    src.setData(EMPTY_FC);
+    if (!lines || !Array.isArray(lines.lines)) return;
+    const rows = lines.lines;
+    const sections = sectionIds(lines);
+    let next = 0;
+    let cancelled = false;
+    let handle: number | undefined;
+    const ric = typeof window.requestIdleCallback === 'function';
+    const later = (cb: () => void) => {
+      handle = ric ? window.requestIdleCallback(cb, { timeout: 500 }) : window.setTimeout(cb, 40);
+    };
+    const step = async () => {
+      if (cancelled) return;
+      // The worker is still busy with the last update: wait. updateData's promise alone doesn't ensure that (it
+      // resolves at once when an update is already in flight, and MapLibre then merges the queued batches into one).
+      if (!src.loaded()) {
+        later(step);
+        return;
+      }
+      const features = routeLineFeatures(rows, next, next + LINES_BATCH, sections);
+      next += LINES_BATCH;
+      try {
+        if (features.length) await src.updateData({ add: features }, true);
+      } catch (e) {
+        console.error('[skitour] route lines', e);
+      }
+      if (!cancelled && next < rows.length) later(step);
+    };
+    later(step);
+    return () => {
+      cancelled = true;
+      if (handle !== undefined) (ric ? window.cancelIdleCallback(handle) : window.clearTimeout(handle));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, lines]);
+
+  // With a route open, the network steps back so the open route and its alternatives stand out.
+  useEffect(() => {
+    const map = getLive();
+    if (!map) return;
+    const k = selectedId ? 0.45 : 1;
+    map.setPaintProperty(L.netLine, 'line-opacity', ['interpolate', ['linear'], ['zoom'], 10, 0.55 * k, 12, 0.9 * k]);
+    map.setPaintProperty(L.netCasing, 'line-opacity', ['interpolate', ['linear'], ['zoom'], 10, 0.35 * k, 12, 0.7 * k]);
+  }, [loadedMap, selectedId]);
+
   // ─────────────── selected route ───────────────
 
   useEffect(() => {
@@ -689,6 +776,7 @@ export default function TourMap(props: TourMapProps) {
     if (!map) return;
     const routeSrc = map.getSource(S.route) as GeoJSONSource | undefined;
     const startSrc = map.getSource(S.routeStart) as GeoJSONSource | undefined;
+    const turnSrc = map.getSource(S.routeTurn) as GeoJSONSource | undefined;
 
     if (!selectedRoute) {
       if (routeRef.current) {
@@ -697,43 +785,42 @@ export default function TourMap(props: TourMapProps) {
         stopsRef.current = [];
         routeSrc?.setData(EMPTY_FC);
         startSrc?.setData(EMPTY_FC);
+        turnSrc?.setData(EMPTY_FC);
         applyRamp(0); // empty stops → fully transparent ramp
       }
       return;
     }
 
-    const { detail, track } = selectedRoute;
+    const { detail, track, range } = selectedRoute;
     stopsRef.current = trackStops(detail, track?.samples);
 
-    if (routeRef.current?.id === detail.id) {
-      // Same tour, new risk colours (e.g. bulletin refreshed): recolour in place.
-      if (!animRef.current.raf && !animRef.current.timer) applyRamp(1);
-      return;
-    }
-
-    routeRef.current = { id: detail.id, detail };
-    routeSrc?.setData(trackLine(detail));
+    // A turnaround marker where you turn before the top.
+    const n = detail.lat.length;
+    const i1 = range ? Math.max(0, Math.min(n - 1, range[1])) : n - 1;
     startSrc?.setData(
       pointFC(detail.start.lon, detail.start.lat, {
         name: detail.start.label || 'Start',
         el: Math.round(detail.start.el) || '',
       }),
     );
+    turnSrc?.setData(
+      range && i1 < n - 1
+        ? pointFC(detail.lon[i1], detail.lat[i1], { name: 'Turn around', el: Math.round(detail.el[i1]) || '' })
+        : EMPTY_FC,
+    );
+
+    if (routeRef.current?.id === detail.id) {
+      // Same tour, new colours (bulletin refreshed, your turnaround moved): recolour in place, no refit.
+      if (!animRef.current.raf && !animRef.current.timer) applyRamp(1);
+      return;
+    }
+
+    routeRef.current = { id: detail.id, detail };
+    routeSrc?.setData(trackLine(detail));
     const travelled = fitRoute(true);
     drawRoute(travelled ? 650 : 120);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, selectedRoute]);
-
-  // ─────────────── base map ───────────────
-
-  useEffect(() => {
-    const map = getLive();
-    if (!map) return;
-    (Object.keys(BASE_LAYERS) as (keyof typeof BASE_LAYERS)[]).forEach((k) => {
-      map.setLayoutProperty(BASE_LAYERS[k], 'visibility', k === baseStyle ? 'visible' : 'none');
-    });
-    map.setLayoutProperty(L.hillshade, 'visibility', baseStyle === 'winter' ? 'visible' : 'none');
-  }, [loadedMap, baseStyle]);
 
   // ─────────────── overlays ───────────────
 

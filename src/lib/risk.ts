@@ -736,10 +736,16 @@ function rateCells(
   // Regions the route crosses only on gentle terrain have no fingerprint cells, but their danger level still
   // counts for rule 6 (level ≥ 4 → orange, 5 → red) and their wet-snow problems for the "start early" advice.
   const rr = ctx.rr ?? [];
+  // A region index past the end of our regions list (a client still holding an older index after a deploy) is a
+  // region we know nothing about, not one to skip: its level could be 4 or 5, so the route gets no verdict.
+  let unknownRegion = false;
   for (let i = 0; i + 2 < rr.length; i += 3) {
     const idx = rr[i];
     const cb = idx >= 0 && idx < table.length ? table[idx] : null;
-    if (!cb) continue;
+    if (!cb) {
+      if (idx >= table.length) unknownRegion = true;
+      continue;
+    }
     const hit = levelInRange(cb, rr[i + 1] * 100, (rr[i + 2] + 1) * 100);
     if (hit.level > level || (hit.level === level && hit.subRank > subRank)) {
       level = hit.level;
@@ -837,7 +843,7 @@ function rateCells(
   else cls = 'green';
   // Rule 1: would be green, but part of the route is not covered by today's bulletin → no verdict. The reasons
   // below are still built as for a green tour (short steep sections, start early), minus the "fits today's level" line.
-  const noVerdict = cls === 'green' && (unratedM > 0 || outsideM > 0 || rgUnrated);
+  const noVerdict = cls === 'green' && (unratedM > 0 || outsideM > 0 || rgUnrated || unknownRegion);
 
   // ── reasons ──
   const MAX = 5;
@@ -899,7 +905,7 @@ function rateCells(
 
   if (noVerdict) {
     const why =
-      unratedM > 0 || rgUnrated
+      unratedM > 0 || rgUnrated || unknownRegion
         ? "Part of this route is in a region today's SLF bulletin doesn't rate — check the local avalanche bulletin."
         : 'Part of this route is outside the SLF bulletin area — check the local avalanche bulletin there.';
     ordered.unshift({ severity: 'unknown', text: why });
@@ -1048,6 +1054,9 @@ export function regionRangesFromDetail(detail: TourDetail): number[] {
   return out;
 }
 
+/** Stands in for a summit region index our regions list doesn't have: no bulletin rates it. */
+const UNKNOWN_REGION_ID = '?';
+
 /** Rate a full track: tour verdict (same as rateTour on its fingerprint) + per-sample colours and core flags. */
 export function rateTrack(detail: TourDetail, regions: string[], bulletin: BulletinSummary | null): TrackRisk {
   const n = detail.lat?.length ?? 0;
@@ -1061,7 +1070,8 @@ export function rateTrack(detail: TourDetail, regions: string[], bulletin: Bulle
     if (e > hi) hi = e;
   }
   const sIdx = summitRegionIdx(detail);
-  const rg = sIdx >= 0 && sIdx < regions.length ? regions[sIdx] : '';
+  // Past the end of the list (an older index than the track): a region no bulletin is found for → rule 1.
+  const rg = sIdx < 0 ? '' : sIdx < regions.length ? regions[sIdx] : UNKNOWN_REGION_ID;
   const f = fingerprintFromDetail(detail);
   const grade = detail.difficulty ?? '';
   const risk = rateCells(f, regions, { rg, lo, hi, grade, rr: regionRangesFromDetail(detail) }, bulletin);

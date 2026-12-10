@@ -42,7 +42,8 @@ export function tourTitle(detail: Pick<TourDetail, 'name' | 'route'>): string {
   return route ? `${name} – ${route}` : name;
 }
 
-export function tourToGpx(detail: TourDetail): string {
+/** `turnaround`: the track ends where you turn around (your own version of the tour), not at the summit. */
+export function tourToGpx(detail: TourDetail, opts: { turnaround?: boolean } = {}): string {
   const title = tourTitle(detail);
   const descParts = [
     detail.difficulty && `SAC ${detail.difficulty}`,
@@ -83,7 +84,9 @@ export function tourToGpx(detail: TourDetail): string {
       ? wpt(start.lat, start.lon, start.el, start.label || 'Start', 'Flag, Green', 'start')
       : '') +
     (summit && isNum(summit.lat) && isNum(summit.lon)
-      ? wpt(summit.lat, summit.lon, summit.el, summit.label || detail.name || 'Summit', 'Summit', 'summit')
+      ? opts.turnaround
+        ? wpt(summit.lat, summit.lon, summit.el, summit.label || 'Turn around', 'Flag, Red', 'turnaround')
+        : wpt(summit.lat, summit.lon, summit.el, summit.label || detail.name || 'Summit', 'Summit', 'summit')
       : '') +
     `  <trk>\n` +
     `    <name>${xmlEscape(title)}</name>\n` +
@@ -97,9 +100,19 @@ export function tourToGpx(detail: TourDetail): string {
   );
 }
 
-/** ASCII-safe file name, e.g. "wildhorn-von-der-iffigenalp.gpx". */
-export function gpxFileName(detail: Pick<TourDetail, 'name' | 'route' | 'id'>): string {
-  const base = tourTitle(detail)
+/**
+ * ASCII-safe file name, e.g. "wildhorn-von-der-iffigenalp.gpx". `suffix` (e.g. "turn around at 2400 m") is added
+ * after the title is shortened, so it is never cut off.
+ */
+export function gpxFileName(detail: Pick<TourDetail, 'name' | 'route' | 'id'>, suffix?: string): string {
+  const base = slug(tourTitle(detail)).slice(0, 80).replace(/-+$/g, '');
+  const tail = suffix ? slug(suffix) : '';
+  const name = base || (detail.id ? String(detail.id).replace(/[^a-z0-9-]/gi, '') : '') || 'skitour';
+  return `${tail ? `${name}-${tail}` : name}.gpx`;
+}
+
+function slug(s: string): string {
+  return s
     .replace(/[äÄ]/g, (c) => (c === 'ä' ? 'ae' : 'Ae'))
     .replace(/[öÖ]/g, (c) => (c === 'ö' ? 'oe' : 'Oe'))
     .replace(/[üÜ]/g, (c) => (c === 'ü' ? 'ue' : 'Ue'))
@@ -108,8 +121,5 @@ export function gpxFileName(detail: Pick<TourDetail, 'name' | 'route' | 'id'>): 
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80)
-    .replace(/-+$/g, '');
-  return `${base || (detail.id ? String(detail.id).replace(/[^a-z0-9-]/gi, '') : '') || 'skitour'}.gpx`;
+    .replace(/^-+|-+$/g, '');
 }

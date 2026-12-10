@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowUp, Bookmark, Snowflake } from 'lucide-react';
+import { ArrowUp, Heart, Snowflake } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import {
   DIFFICULTY_BUCKETS,
@@ -169,9 +169,9 @@ export default function TourListPanel({
           <span className="h-2 w-2 rounded-full bg-risk-green" aria-hidden />
           Favourable only
         </Chip>
-        <Chip active={filters.saved} onClick={() => onFilters({ ...filters, saved: !filters.saved })} label="Saved tours only">
-          <Bookmark size={14} strokeWidth={2.4} aria-hidden />
-          Saved
+        <Chip active={filters.saved} onClick={() => onFilters({ ...filters, saved: !filters.saved })} label="Favorites only">
+          <Heart size={14} strokeWidth={2.4} aria-hidden />
+          Favorites
         </Chip>
         <span className="mx-0.5 w-px shrink-0 self-stretch bg-slate-900/10" aria-hidden />
         {DIFFICULTY_BUCKETS.map((d) => (
@@ -237,7 +237,9 @@ export default function TourListPanel({
         <>
           <div className="flex items-baseline justify-between px-5 pb-1 pt-1">
             <h2 className="text-[13px] font-medium text-slate-500">
-              {totalInView === 0
+              {filters.saved
+                ? `${items.length} ${items.length === 1 ? 'favorite' : 'favorites'}`
+                : totalInView === 0
                 ? 'No tours here'
                 : items.length === totalInView
                   ? `${totalInView} ${totalInView === 1 ? 'tour' : 'tours'} in view`
@@ -251,11 +253,13 @@ export default function TourListPanel({
           </div>
           {items.length === 0 ? (
             <p className="px-5 py-6 text-[15px] leading-relaxed text-slate-500">
-              {totalInView === 0
-                ? 'Move or zoom out the map to find tours.'
-                : filters.saved && savedIds.size === 0
-                  ? 'Save a tour from its page and it shows up here.'
-                  : 'No tours match these filters here. Try fewer filters or a wider area.'}
+              {filters.saved && savedIds.size === 0
+                ? 'Tap the heart on a tour and it shows up here.'
+                : filters.saved
+                  ? 'None of your favorites match these filters.'
+                  : totalInView === 0
+                    ? 'Move or zoom out the map to find tours.'
+                    : 'No tours match these filters here. Try fewer filters or a wider area.'}
             </p>
           ) : (
             <ul className="animate-fade-in">
@@ -273,7 +277,7 @@ export default function TourListPanel({
                         <span className="truncate text-[16px] font-semibold tracking-[-0.01em] text-slate-900">{entry.n}</span>
                         <span className="shrink-0 text-[14px] text-slate-500 tabular">{fmtM(entry.el)}</span>
                         {savedIds.has(entry.id) ? (
-                          <Bookmark size={13} strokeWidth={2.6} className="shrink-0 fill-slate-900 text-slate-900" aria-label="Saved" />
+                          <Heart size={13} strokeWidth={2.6} className="shrink-0 fill-rose-500 text-rose-500" aria-label="Favorite" />
                         ) : null}
                       </span>
                       <span className="block truncate text-[13px] text-slate-500">

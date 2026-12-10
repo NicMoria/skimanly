@@ -6,7 +6,9 @@ import type {
   SnowStation,
   TourDetail,
   TourIndexEntry,
+  TourLinesFile,
 } from '@/lib/types';
+import { decodePolyline } from '@/lib/polyline';
 import { DANGER_COLORS, RISK_COLORS } from './colors';
 
 /** Pure helpers: GeoJSON builders, gradient ramps and camera maths. No MapLibre runtime import. */
@@ -74,6 +76,47 @@ export function altRoutesFC(alts: readonly MapAltRoute[], selectedId: string | n
     });
   }
   return { type: 'FeatureCollection', features } as FC;
+}
+
+/**
+ * The route network: one LineString per tour / section, properties {id, k} (k = 1: section without a route
+ * description). Lines that don't decode to at least two points are skipped.
+ */
+export function routeLinesFC(file: TourLinesFile | null | undefined): FC {
+  if (!file || !Array.isArray(file.lines)) return EMPTY_FC;
+  const features = routeLineFeatures(file.lines, 0, file.lines.length, sectionIds(file));
+  return { type: 'FeatureCollection', features } as FC;
+}
+
+/** Ids of the network sections in a lines file (drawn dashed: k = 1). */
+export function sectionIds(file: TourLinesFile): Set<string> {
+  return new Set((file.sections ?? []).map((s) => s.id));
+}
+
+/**
+ * Rows [from, to) of a lines file as features, each with a numeric feature id (its row) so the map can take them
+ * in batches (GeoJSONSource.updateData). Rows that don't decode to two points are skipped.
+ */
+export function routeLineFeatures(
+  rows: TourLinesFile['lines'],
+  from: number,
+  to: number,
+  sections: Set<string>,
+): GeoJSON.Feature<GeoJSON.LineString>[] {
+  const out: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+  for (let i = Math.max(0, from); i < Math.min(to, rows.length); i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || typeof row[0] !== 'string' || typeof row[1] !== 'string') continue;
+    const coords = decodePolyline(row[1]);
+    if (coords.length < 2) continue;
+    out.push({
+      type: 'Feature',
+      id: i,
+      geometry: { type: 'LineString', coordinates: coords },
+      properties: { id: row[0], k: sections.has(row[0]) ? 1 : 0 },
+    });
+  }
+  return out;
 }
 
 export function trackLine(detail: TourDetail): FC {

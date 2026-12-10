@@ -1,18 +1,8 @@
 'use client';
 
-import { Check } from 'lucide-react';
-import type { BaseStyle, MapOverlays } from '@/lib/types';
+import type { MapOverlays } from '@/lib/types';
 import Modal from './Modal';
 import { cx } from './ui';
-
-// A tile over the Bernese Oberland (z10) as a tiny real preview of each base map.
-const PREVIEW = (layer: string) =>
-  `https://wmts.geo.admin.ch/1.0.0/${layer}/default/current/3857/10/534/362.jpeg`;
-
-const BASES: { id: BaseStyle; label: string; layer: string }[] = [
-  { id: 'winter', label: 'Winter', layer: 'ch.swisstopo.pixelkarte-farbe-winter' },
-  { id: 'aerial', label: 'Aerial', layer: 'ch.swisstopo.swissimage' },
-];
 
 const OVERLAYS: { id: keyof MapOverlays; label: string; hint: string; swatch: React.ReactNode }[] = [
   {
@@ -44,10 +34,11 @@ const OVERLAYS: { id: keyof MapOverlays; label: string; hint: string; swatch: Re
   {
     id: 'skiRoutes',
     label: 'Ski touring routes',
-    hint: 'Official swisstopo / SAC route lines',
+    hint: 'Every swisstopo route line — tap one to open it',
     swatch: (
       <svg viewBox="0 0 40 40" className="h-full w-full bg-slate-50" aria-hidden>
-        <path d="M4 34 C 14 30, 18 18, 36 6" stroke="#dc2626" strokeWidth="3" strokeDasharray="5 3" fill="none" />
+        <path d="M4 34 C 14 30, 18 18, 36 6" stroke="#ffffff" strokeWidth="5" fill="none" strokeLinecap="round" />
+        <path d="M4 34 C 14 30, 18 18, 36 6" stroke="#1d4ed8" strokeWidth="2.5" fill="none" strokeLinecap="round" />
       </svg>
     ),
   },
@@ -78,61 +69,17 @@ const OVERLAYS: { id: keyof MapOverlays; label: string; hint: string; swatch: Re
 export default function LayersSheet({
   open,
   onClose,
-  base,
-  onBase,
   overlays,
   onOverlays,
 }: {
   open: boolean;
   onClose: () => void;
-  base: BaseStyle;
-  onBase: (b: BaseStyle) => void;
   overlays: MapOverlays;
   onOverlays: (o: MapOverlays) => void;
 }) {
   return (
     <Modal open={open} onClose={onClose} title="Map">
-      <div role="radiogroup" aria-label="Base map" className="grid grid-cols-2 gap-3 pt-1">
-        {BASES.map((b) => {
-          const active = base === b.id;
-          return (
-            <button
-              key={b.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => onBase(b.id)}
-              className="group flex flex-col items-center gap-1.5"
-            >
-              <span
-                className={cx(
-                  'relative block aspect-square w-full overflow-hidden rounded-2xl bg-slate-200 ring-offset-2 transition',
-                  active ? 'ring-2 ring-slate-900' : 'ring-1 ring-slate-900/10 group-hover:ring-slate-900/30',
-                )}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={PREVIEW(b.layer)}
-                  alt=""
-                  loading="lazy"
-                  className="h-full w-full scale-[1.35] object-cover"
-                  onError={(e) => ((e.currentTarget.style.visibility = 'hidden'))}
-                />
-                {active ? (
-                  <span className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-white">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                ) : null}
-              </span>
-              <span className={cx('text-[13px]', active ? 'font-semibold text-slate-900' : 'text-slate-600')}>
-                {b.label}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      <ul className="mt-5 divide-y divide-slate-900/[0.06] overflow-hidden rounded-2xl bg-white ring-1 ring-slate-900/[0.06]">
+      <ul className="mt-1 divide-y divide-slate-900/[0.06] overflow-hidden rounded-2xl bg-white ring-1 ring-slate-900/[0.06]">
         {OVERLAYS.map((o) => {
           const on = overlays[o.id];
           return (

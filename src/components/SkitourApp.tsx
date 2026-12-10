@@ -16,6 +16,7 @@ import {
   useTourDetail,
   useTourDetails,
   useTourIndex,
+  useTourLines,
   useWeather,
   type PlaceResult,
 } from '@/lib/data';
@@ -24,9 +25,11 @@ import { tourToGpx, gpxFileName, GPX_MIME } from '@/lib/gpx';
 import { rateTrack, regionDangerLevel, regionLevels } from '@/lib/risk';
 import { estimateSnowDepth, sameSummitRoutes } from '@/lib/routes';
 import { buildTourSearch } from '@/lib/search';
+import { favoriteCut, useFavorites } from '@/lib/favorites';
+import { isSectionId, sectionRisk } from '@/lib/section';
 import { STORAGE_KEYS, usePersistentState } from '@/lib/storage';
+import { cutFromTurn, cutRange, rateCut, travelledDetail, turnaroundText, type CutRating, type RouteCut } from '@/lib/trim';
 import type {
-  BaseStyle,
   DangerLevel,
   DangerSubdivision,
   GuideRequest,
@@ -49,6 +52,7 @@ import DayPicker from './DayPicker';
 import GuideChat from './GuideChat';
 import { useMediaQuery, useMounted, useSafeAreaBottom } from './hooks';
 import LayersSheet from './LayersSheet';
+import RoutePicker, { type PickerRoute } from './RoutePicker';
 import { FirstRunHint, MapErrorBoundary, MapPlaceholder, Toast, type ToastMsg } from './Overlays';
 import SearchPanel from './SearchPanel';
 import TourDetailPanel, { headerInfo } from './TourDetailPanel';
@@ -69,29 +73,31 @@ const TourMap = dynamic(() => import('@/components/map/TourMap'), {
 // ─────────────────────────── constants ───────────────────────────
 
 interface LayerPrefs {
-  base: BaseStyle;
+  /** 2 = saved since the route lines became tappable (an older skiRoutes value was only the old default). */
+  v: 2;
   overlays: MapOverlays;
   terrain3d: boolean;
 }
 
 const DEFAULT_LAYERS: LayerPrefs = {
-  base: 'winter',
-  overlays: { danger: true, slope: false, skiRoutes: false, wildlife: false, snow: false },
+  v: 2,
+  overlays: { danger: true, slope: false, skiRoutes: true, wildlife: false, snow: false },
   terrain3d: false,
 };
 
 function validateLayers(v: unknown): LayerPrefs {
   const o = (v ?? {}) as Partial<LayerPrefs>;
-  // An old saved "Summer" (topo) choice falls back to the winter map.
-  const base: BaseStyle = o.base === 'aerial' || o.base === 'winter' ? o.base : 'winter';
+  // Winter map only: an old saved base map choice (summer / aerial) is ignored.
   const ov = (o.overlays ?? {}) as Partial<MapOverlays>;
   const b = (x: unknown, d: boolean) => (typeof x === 'boolean' ? x : d);
   return {
-    base,
+    v: 2,
     overlays: {
       danger: b(ov.danger, true),
       slope: b(ov.slope, false),
-      skiRoutes: b(ov.skiRoutes, false),
+      // On by default (tappable route lines). Before v2 every layer change also saved the old default (off), so
+      // only a choice made since then is kept.
+      skiRoutes: o.v === 2 ? b(ov.skiRoutes, true) : true,
       wildlife: b(ov.wildlife, false),
       snow: b(ov.snow, false),
     },
@@ -100,6 +106,8 @@ function validateLayers(v: unknown): LayerPrefs {
 }
 
 const CH_BBOX: [number, number, number, number] = [5.9, 45.8, 10.5, 47.85];
+/** The route lines (~650 KB) load once the map is zoomed in this far with the route layer on. */
+const LINES_LOAD_ZOOM = 9.5;
 const EMPTY_TOURS: TourIndexEntry[] = [];
 const EMPTY_STATIONS: SnowStation[] = [];
 const EMPTY_RATINGS: Record<string, RiskClass> = {};
@@ -153,10 +161,14 @@ export default function SkitourApp() {
 
   // Preferences
   const [layers, setLayers] = usePersistentState<LayerPrefs>(STORAGE_KEYS.layers, DEFAULT_LAYERS, validateLayers);
-  const [savedList, setSavedList] = usePersistentState<string[]>(STORAGE_KEYS.saved, [], (v) =>
-    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [],
-  );
-  const savedIds = useMemo(() => new Set(savedList), [savedList]);
+  const favorites = useFavorites();
+  const { toggle: toggleFavorite, setCut: setFavoriteCut } = favorites;
+  // Ids only (in order): moving a favourite's turnaround must not re-filter the list or redraw the map points.
+  const favKey = favorites.list.map((f) => f.id).join('\n');
+  const favIds = useMemo(() => (favKey ? favKey.split('\n') : []), [favKey]);
+  const savedIds = useMemo(() => new Set(favIds), [favIds]);
+  // Your own turnaround per tour, for this visit (favourites keep theirs on the device).
+  const [cuts, setCuts] = useState<Record<string, RouteCut | null>>({});
   const [hintDismissed, setHintDismissed, hintHydrated] = usePersistentState<boolean>(STORAGE_KEYS.hint, false, (v) => v === true);
 
   // UI state
@@ -312,7 +324,35 @@ export default function SkitourApp() {
     [bulletin, index],
   );
 
-  const entryById = useMemo(() => new Map((index?.tours ?? []).map((t) => [t.id, t])), [index]);
+  // Route lines: every tour and network section as a tappable line. Loaded once needed, then kept.
+  const [linesWanted, setLinesWanted] = useState(false);
+  const linesNeeded =
+    (layers.overlays.skiRoutes && (viewport?.zoom ?? 0) >= LINES_LOAD_ZOOM) ||
+    !!selectedId?.startsWith('sn-') ||
+    (filters.saved && favIds.some((id) => id.startsWith('sn-')));
+  useEffect(() => {
+    if (linesNeeded) setLinesWanted(true);
+  }, [linesNeeded]);
+  const linesState = useTourLines(linesWanted);
+  const lines = linesState.data;
+  // A failed load is retried when the route layer is switched on again or the app comes back (useOnVisible).
+  const linesRef = useRef(linesState);
+  linesRef.current = linesState;
+  useEffect(() => {
+    if (layers.overlays.skiRoutes && linesRef.current.error) linesRef.current.reload();
+  }, [layers.overlays.skiRoutes]);
+  const linesFailed = !!linesState.error;
+  useEffect(() => {
+    if (linesFailed) notify('Route lines couldn’t load. Retrying when you come back.');
+  }, [linesFailed, notify]);
+
+  // Tours by id; network sections (x = 1) too, so a tapped section opens like a tour. Sections stay out of the
+  // list, search, clusters and filters, which all use index.tours.
+  const entryById = useMemo(() => {
+    const m = new Map((index?.tours ?? []).map((t) => [t.id, t]));
+    for (const s of lines?.sections ?? []) if (!m.has(s.id)) m.set(s.id, { ...s, x: 1 as const });
+    return m;
+  }, [index, lines]);
 
   const searchIndex = useMemo(
     () => (searchUsed && index ? buildTourSearch(index.tours, regionNames) : null),
@@ -363,7 +403,14 @@ export default function SkitourApp() {
     const cy0 = (bbox[1] + bbox[3]) / 2;
     const k = Math.cos((cy0 * Math.PI) / 180);
     const arr: { entry: TourIndexEntry; cls: RiskClass; snow: number | null; rank: number; dist: number }[] = [];
-    for (const t of inView) {
+    // Favorites are your own list: all of them, wherever the map is.
+    const base: TourIndexEntry[] = filters.saved
+      ? favIds.flatMap((id) => {
+          const e = entryById.get(id);
+          return e ? [e] : [];
+        })
+      : inView;
+    for (const t of base) {
       if (anyFilter && !passes(t)) continue;
       const cls = ratings[t.id] ?? 'unknown';
       const dx = (t.lon - cx0) * k;
@@ -372,7 +419,7 @@ export default function SkitourApp() {
     }
     arr.sort((a, b) => a.rank - b.rank || a.dist - b.dist);
     return arr;
-  }, [inView, bbox, ratings, anyFilter, passes, snowDepth]);
+  }, [inView, bbox, ratings, anyFilter, passes, snowDepth, filters.saved, favIds, entryById]);
 
   const mapTours = useMemo(() => {
     if (!index) return EMPTY_TOURS;
@@ -446,9 +493,9 @@ export default function SkitourApp() {
   const detail = detailState.data && detailState.data.id === selectedId ? detailState.data : null;
   const notFound = !!selectedId && !!index && !entry && !!detailState.error;
 
-  // Other routes to the same summit: switchable in the sheet and as tappable lines on the map.
+  // Other routes to the same summit: switchable in the sheet and as tappable lines on the map (tours only).
   const routeGroup = useMemo(
-    () => (entry && index ? sameSummitRoutes(index.tours, entry) : EMPTY_TOURS),
+    () => (entry && index && entry.x !== 1 ? sameSummitRoutes(index.tours, entry) : EMPTY_TOURS),
     [entry, index],
   );
   // Load the whole group (selected one included) so switching inside it keeps the same key: no flicker.
@@ -465,16 +512,45 @@ export default function SkitourApp() {
     }));
   }, [groupIds, groupDetails.data, entryById, ratings]);
 
+  // A network section is only a piece of a route: never Favourable on its own (src/lib/section.ts).
+  const isSection = isSectionId(selectedId);
   const track: TrackRisk | null = useMemo(() => {
     if (!detail) return null;
     if (!index || !bulletin) return unknownTrack(detail);
     try {
-      return rateTrack(detail, index.regions, bulletin);
+      const t = rateTrack(detail, index.regions, bulletin);
+      return isSection ? { ...t, risk: sectionRisk(t.risk) } : t;
     } catch (e) {
       console.error('[skitour] track rating failed', e);
       return unknownTrack(detail);
     }
-  }, [detail, index, bulletin]);
+  }, [detail, index, bulletin, isSection]);
+
+  // Your version of the tour (turn around before the top): rated on its own, shown next to the full verdict.
+  const cut: RouteCut | null = selectedId
+    ? selectedId in cuts
+      ? cuts[selectedId]
+      : favoriteCut(favorites.byId.get(selectedId))
+    : null;
+  const cutB = cut?.b;
+  const range = useMemo(
+    () => (detail && cutB !== undefined ? cutRange(detail, { b: cutB }) : null),
+    [detail, cutB],
+  );
+  const cutRating: CutRating | null = useMemo(() => {
+    if (!detail || !range || !index || !bulletin) return null;
+    try {
+      const r = rateCut(detail, { b: detail.d[range[1]] }, index.regions, bulletin);
+      if (!r || !isSection) return r;
+      const risk = sectionRisk(r.risk);
+      return { ...r, risk, track: { ...r.track, risk } };
+    } catch (e) {
+      console.error('[skitour] cut rating failed', e);
+      return null;
+    }
+  }, [detail, range, index, bulletin, isSection]);
+  // Still waiting for what the rating needs (not failed): show "working it out", never "couldn't rate".
+  const cutPending = !!range && !cutRating && (indexStatus === 'loading' || bulletinStatus === 'loading');
 
   const trackRisk: TourRisk | null =
     (bulletin && index && track && detail ? track.risk : null) ??
@@ -537,7 +613,19 @@ export default function SkitourApp() {
   const guideReady =
     !!detail && !!track && !verdictLoading && bulletinStatus !== 'loading' && (!!weatherState.data || !!weatherState.error);
 
-  const mapSelected = useMemo(() => (detail && track ? { detail, track } : null), [detail, track]);
+  const detailCut = useMemo(
+    () => (range ? { range, rating: cutRating, pending: cutPending } : null),
+    [range, cutRating, cutPending],
+  );
+  const mapSelected = useMemo(() => {
+    if (!detail || !track) return null;
+    if (!range) return { detail, track };
+    // Your route in its own colours, the part above your turnaround in grey (also while it can't be rated yet). The summit
+    // marker keeps the full tour's verdict: `risk` stays the full track's.
+    const samples =
+      cutRating?.track.samples ?? track.samples.map((c, i) => (i >= range[0] && i <= range[1] ? c : 'unknown'));
+    return { detail, track: { ...track, samples }, range };
+  }, [detail, track, range, cutRating]);
   const snowStations = layers.overlays.snow ? snowState.data?.stations ?? EMPTY_STATIONS : EMPTY_STATIONS;
 
   // Refresh live data when the app comes back to the foreground (TTL-gated in data.ts); retry what failed.
@@ -557,6 +645,7 @@ export default function SkitourApp() {
     snowState.reload();
     weatherState.reload();
     if (indexState.error) indexState.reload();
+    if (linesState.error) linesState.reload();
     if (detailState.error) detailState.reload();
     if (guideState.error) guideState.reload();
     setDays(dayOptions());
@@ -583,6 +672,30 @@ export default function SkitourApp() {
   }, []);
 
   const onSelectTour = useCallback((id: string) => openTour(id), [openTour]);
+
+  // A tap on overlapping route lines: list them, tours first (then in the order the map found them).
+  const [picker, setPicker] = useState<PickerRoute[] | null>(null);
+  const onPickRoutes = useCallback(
+    (ids: string[]) => {
+      const routes: PickerRoute[] = [];
+      for (const id of ids) {
+        const e = entryById.get(id);
+        if (e) routes.push({ entry: e, cls: e.x === 1 ? 'unknown' : ratings[id] ?? 'unknown' });
+      }
+      routes.sort((a, b) => (a.entry.x === 1 ? 1 : 0) - (b.entry.x === 1 ? 1 : 0));
+      if (routes.length === 1) openTour(routes[0].entry.id);
+      else if (routes.length > 1) setPicker(routes.slice(0, 12));
+    },
+    [entryById, ratings, openTour],
+  );
+  const closePicker = useCallback(() => setPicker(null), []);
+  const pickRoute = useCallback(
+    (id: string) => {
+      setPicker(null);
+      openTour(id);
+    },
+    [openTour],
+  );
 
   const onMapClick = useCallback(() => {
     if (searchOpen) setSearchOpen(false);
@@ -622,12 +735,40 @@ export default function SkitourApp() {
     );
   }, [notify]);
 
+  // A favourite keeps your turnaround: stored once you stop moving it (and right away when you leave the tour).
+  const pendingCut = useRef<{ id: string; cut: RouteCut | null } | null>(null);
+  const pendingTimer = useRef<number | undefined>(undefined);
+  const flushCut = useCallback(() => {
+    window.clearTimeout(pendingTimer.current);
+    const p = pendingCut.current;
+    pendingCut.current = null;
+    if (p) setFavoriteCut(p.id, p.cut);
+  }, [setFavoriteCut]);
+  useEffect(() => flushCut, [selectedId, flushCut]);
+
   const toggleSave = useCallback(() => {
     if (!selectedId) return;
-    const was = savedIds.has(selectedId);
-    setSavedList((prev) => (prev.includes(selectedId) ? prev.filter((x) => x !== selectedId) : [...prev, selectedId]));
-    notify(was ? 'Removed from saved' : 'Saved');
-  }, [selectedId, savedIds, setSavedList, notify]);
+    // The stored metres, not the track-derived range: works while the track is still loading (or failed).
+    const current: RouteCut | null = cutB !== undefined ? { b: cutB } : null;
+    const now = toggleFavorite(selectedId, current);
+    // Removing a favourite keeps the route you are looking at (and adding it back saves it again).
+    if (!now) setCuts((prev) => ({ ...prev, [selectedId]: current }));
+    pendingCut.current = null;
+    notify(now ? 'Added to favorites' : 'Removed from favorites');
+  }, [selectedId, toggleFavorite, cutB, notify]);
+
+  /** New turnaround from the editor (sample index, null = the full tour). */
+  const onCutChange = useCallback(
+    (turn: number | null) => {
+      if (!selectedId || !detail) return;
+      const next = turn == null ? null : cutFromTurn(detail, turn);
+      setCuts((prev) => ({ ...prev, [selectedId]: next }));
+      pendingCut.current = { id: selectedId, cut: next };
+      window.clearTimeout(pendingTimer.current);
+      pendingTimer.current = window.setTimeout(flushCut, 400);
+    },
+    [selectedId, detail, flushCut],
+  );
 
   const share = useCallback(async () => {
     if (!selectedId || !info) return;
@@ -655,11 +796,13 @@ export default function SkitourApp() {
   const downloadGpx = useCallback(() => {
     if (!detail) return;
     try {
-      const blob = new Blob([tourToGpx(detail)], { type: GPX_MIME });
+      // Your own version of the route if you set one.
+      const part = travelledDetail(detail, range);
+      const blob = new Blob([tourToGpx(part, { turnaround: !!range })], { type: GPX_MIME });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = gpxFileName(detail);
+      a.download = range ? gpxFileName(detail, turnaroundText(detail.el[range[1]])) : gpxFileName(detail);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -668,7 +811,7 @@ export default function SkitourApp() {
     } catch {
       notify('Couldn’t create the GPX file');
     }
-  }, [detail, notify]);
+  }, [detail, range, notify]);
 
   // Whether the latest bulletin speaks for the selected day (the guide must not give a "go" from an older one).
   // A newer bulletin that didn't load means this one no longer does either.
@@ -703,7 +846,11 @@ export default function SkitourApp() {
               reasons: [
                 {
                   severity: 'unknown',
-                  text: bulletin ? 'This route couldn’t be rated right now.' : 'The avalanche bulletin didn’t load.',
+                  text: !bulletin
+                    ? 'The avalanche bulletin didn’t load.'
+                    : base.partial
+                      ? 'Only this section of the ski-route network is rated, not the way to and from it.'
+                      : 'This route couldn’t be rated right now.',
                 },
               ],
             }
@@ -807,6 +954,8 @@ export default function SkitourApp() {
       routes={routeGroup}
       ratings={ratings}
       onSelectRoute={onSelectTour}
+      cut={detailCut}
+      onCutChange={onCutChange}
     />
   ) : (
     <TourListPanel
@@ -868,7 +1017,8 @@ export default function SkitourApp() {
             selectedId={selectedId}
             selected={mapSelected}
             alternatives={alternatives}
-            baseStyle={layers.base}
+            lines={lines}
+            onPickRoutes={onPickRoutes}
             overlays={layers.overlays}
             terrain3d={layers.terrain3d}
             regionLevels={levels}
@@ -983,11 +1133,10 @@ export default function SkitourApp() {
       <LayersSheet
         open={layersOpen}
         onClose={() => setLayersOpen(false)}
-        base={layers.base}
-        onBase={(base) => setLayers({ ...layers, base })}
         overlays={layers.overlays}
         onOverlays={(overlays) => setLayers({ ...layers, overlays })}
       />
+      <RoutePicker routes={picker} onPick={pickRoute} onClose={closePicker} />
       <AboutSheet open={aboutOpen} onClose={() => setAboutOpen(false)} />
       {info && guideAvailable ? (
         <GuideChat

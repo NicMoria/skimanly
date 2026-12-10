@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SLOPE_CLASS_LABEL, type RiskClass, type SlopeClass, type TourDetail } from '@/lib/types';
+import { clampTurn } from '@/lib/trim';
 import { riskColor, riskLabel } from './ui';
 
 /** Colours of the swisstopo slope-class layer (≥30°), lightly tuned for a thin strip on white. */
@@ -20,6 +21,8 @@ export interface ProfileBand {
 }
 
 const M = { top: 10, right: 10, bottom: 34, left: 40 };
+/** How far (px, horizontally) from the turnaround handle a press still picks it up: about a fingertip. */
+const HANDLE_REACH = 24;
 const STRIP_H = 6;
 
 function niceStep(range: number): number {
@@ -30,17 +33,26 @@ function niceStep(range: number): number {
 /**
  * Responsive elevation profile: area coloured per sample by the track risk, a slope-class strip below,
  * dashed lines at bulletin core-zone elevation bounds, scrub (tap / drag / arrow keys) for details.
+ * With `range` (your route up to your turnaround) the part above it is veiled; while `editing`, a drag that starts
+ * on the turnaround handle moves it (anywhere else still scrubs, and a vertical swipe still scrolls the sheet).
  */
 export default function ElevationProfile({
   detail,
   samples,
   bands = [],
   height = 168,
+  range = null,
+  editing = false,
+  onTurn,
 }: {
   detail: TourDetail;
   samples: RiskClass[] | null;
   bands?: ProfileBand[];
   height?: number;
+  range?: [number, number] | null;
+  editing?: boolean;
+  /** new turnaround sample (null = the top) */
+  onTurn?: (turn: number | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(320);
@@ -147,18 +159,39 @@ export default function ElevationProfile({
     return Math.max(0, Math.min(n - 1, lo));
   };
 
+  const r1 = range ? range[1] : n - 1;
   const dragging = useRef(false);
+  // true while a drag that started on the turnaround handle is moving it
+  const holding = useRef(false);
+  const moveTurn = (i: number) => {
+    if (!onTurn) return;
+    const next = clampTurn(detail.d, i);
+    setIdx(next);
+    if (next !== r1) onTurn(next >= n - 1 ? null : next);
+  };
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     dragging.current = true;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setIdx(pickIndex(e.clientX, e.currentTarget.getBoundingClientRect()));
+    const rect = e.currentTarget.getBoundingClientRect();
+    const i = pickIndex(e.clientX, rect);
+    // Only a press on the handle's grab area picks it up (the same area the sheet leaves alone): a tap or swipe
+    // anywhere else never moves your turnaround.
+    holding.current = editing && !!onTurn && !!(e.target as Element | null)?.closest?.('[data-sheet-nodrag]');
+    if (holding.current) return;
+    setIdx(i);
   };
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!dragging.current && e.pointerType !== 'mouse') return;
-    setIdx(pickIndex(e.clientX, e.currentTarget.getBoundingClientRect()));
+    const i = pickIndex(e.clientX, e.currentTarget.getBoundingClientRect());
+    if (holding.current) {
+      moveTurn(i);
+      return;
+    }
+    setIdx(i);
   };
   const onPointerUp = () => {
     dragging.current = false;
+    holding.current = false;
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const stepN = Math.max(1, Math.round(n / 40));
@@ -183,6 +216,8 @@ export default function ElevationProfile({
   const selCls: RiskClass | null = sel != null ? samples?.[sel] ?? 'unknown' : null;
   const stripY = geo.base + 4;
 
+  const cutR = r1 < n - 1 ? geo.x(detail.d[r1]) : null;
+
   return (
     <div ref={wrapRef} className="relative w-full select-none">
       <div className="pointer-events-none flex h-6 items-center gap-3 text-[13px] text-slate-500 tabular" aria-live="polite">
@@ -198,7 +233,7 @@ export default function ElevationProfile({
             ) : null}
           </>
         ) : (
-          <span>Drag along the profile for details</span>
+          <span>{editing ? 'Drag the handle to where you turn around' : 'Drag along the profile for details'}</span>
         )}
       </div>
       <svg
@@ -315,6 +350,41 @@ export default function ElevationProfile({
           </text>
         ))}
 
+        {/* your route: the part above your turnaround veiled, a line where you turn around */}
+        {cutR != null ? (
+          <rect x={cutR} y={M.top} width={Math.max(0, M.left + geo.plotW - cutR)} height={geo.plotH} fill="#fff" fillOpacity={0.62} pointerEvents="none" />
+        ) : null}
+        {editing || cutR != null ? (
+          <g pointerEvents="none">
+            <line x1={geo.x(detail.d[r1])} x2={geo.x(detail.d[r1])} y1={M.top} y2={geo.base} stroke="#0f172a" strokeWidth={1.5} strokeOpacity={0.75} />
+            {editing ? (
+              <>
+                {/* finger-sized grab area: a drag starting here moves the handle, not the sheet */}
+                <rect
+                  x={geo.x(detail.d[r1]) - HANDLE_REACH}
+                  y={M.top}
+                  width={HANDLE_REACH * 2}
+                  height={geo.plotH}
+                  fill="transparent"
+                  pointerEvents="all"
+                  data-sheet-nodrag=""
+                />
+                <circle cx={geo.x(detail.d[r1])} cy={geo.y(detail.el[r1])} r={11} fill="#0f172a" stroke="#fff" strokeWidth={2.5} />
+                <path
+                  d={`M${geo.x(detail.d[r1]) - 3.5},${geo.y(detail.el[r1]) - 3.5}l-3,3.5l3,3.5M${geo.x(detail.d[r1]) + 3.5},${geo.y(detail.el[r1]) - 3.5}l3,3.5l-3,3.5`}
+                  stroke="#fff"
+                  strokeWidth={1.7}
+                  fill="none"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </>
+            ) : (
+              <circle cx={geo.x(detail.d[r1])} cy={geo.y(detail.el[r1])} r={4.5} fill="#fff" stroke="#0f172a" strokeWidth={2.5} />
+            )}
+          </g>
+        ) : null}
+
         {/* scrub cursor */}
         {sel != null ? (
           <g pointerEvents="none">
@@ -327,14 +397,16 @@ export default function ElevationProfile({
               strokeOpacity={0.5}
               strokeWidth={1}
             />
-            <circle
-              cx={geo.x(detail.d[sel])}
-              cy={geo.y(detail.el[sel])}
-              r={5}
-              fill="#fff"
-              stroke={selCls && samples ? riskColor(selCls) : '#0f172a'}
-              strokeWidth={2.5}
-            />
+            {editing ? null : (
+              <circle
+                cx={geo.x(detail.d[sel])}
+                cy={geo.y(detail.el[sel])}
+                r={5}
+                fill="#fff"
+                stroke={selCls && samples ? riskColor(selCls) : '#0f172a'}
+                strokeWidth={2.5}
+              />
+            )}
           </g>
         ) : null}
       </svg>

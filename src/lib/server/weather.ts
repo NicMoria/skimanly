@@ -177,15 +177,50 @@ export interface SummitPoint {
   lat: number;
   lon: number;
   el: number;
+  /** Serve this point only to requests within this many metres of `el` (or without an elevation). */
+  elTolM?: number;
+}
+
+/**
+ * src/data/section-summits.json, written by scripts/build-tours.mjs (and build-lines.mjs) next to
+ * public/data/tour-lines.json: [lat, lon, el] of the top of every network section entry, same rounding.
+ */
+export interface SectionSummitsFile {
+  v: number;
+  generatedAt: string;
+  points: [number, number, number][];
+}
+
+/**
+ * A section top is a point on a route line, not a named summit: it is served only near its own elevation (the app
+ * sends the section entry's `el`; clients that snap to 50 m stay within 25 m), so it does not widen what the
+ * weather route accepts around it.
+ */
+export const SECTION_EL_TOLERANCE_M = 100;
+
+/**
+ * Every point /api/weather serves: the tour summits of the full index and the tops of the network sections (the
+ * app asks for a section's forecast at its top, see SECTION_EL_TOLERANCE_M). Still only known points.
+ */
+export function knownWeatherPoints(
+  tours: readonly SummitPoint[],
+  sections?: Pick<SectionSummitsFile, 'points'> | null,
+): SummitPoint[] {
+  const out: SummitPoint[] = tours.map(({ lat, lon, el }) => ({ lat, lon, el }));
+  for (const p of sections?.points ?? []) {
+    if (Array.isArray(p) && p.length === 3) out.push({ lat: p[0], lon: p[1], el: p[2], elTolM: SECTION_EL_TOLERANCE_M });
+  }
+  return out;
 }
 
 /** How far (degrees) a request may be from a known summit: covers clients that send 2–4 decimals. */
 export const SUMMIT_TOLERANCE_DEG = 0.006;
 
 /**
- * The app only asks for tour summits. This maps a request to the nearest known summit (within
- * SUMMIT_TOLERANCE_DEG, the closest elevation first) and returns that summit's snapped query, so the
- * whole service has at most one upstream query per summit; anything else → null.
+ * The app only asks for tour summits and section tops. This maps a request to the nearest known point (within
+ * SUMMIT_TOLERANCE_DEG, the closest elevation first; a point with `elTolM` only within that many metres of the
+ * requested elevation) and returns that point's snapped query, so the whole service has at most one upstream
+ * query per known point; anything else → null.
  */
 export function createSummitLookup(points: SummitPoint[]): (q: WeatherQuery) => WeatherQuery | null {
   const cell = (lat: number, lon: number) => `${Math.floor(lat * 100)},${Math.floor(lon * 100)}`;
@@ -209,6 +244,7 @@ export function createSummitLookup(points: SummitPoint[]): (q: WeatherQuery) => 
           const d = Math.max(Math.abs(p.lat - q.lat), Math.abs(p.lon - q.lon));
           if (d > SUMMIT_TOLERANCE_DEG) continue;
           const dEl = q.elevation == null ? 0 : Math.abs(p.el - q.elevation);
+          if (p.elTolM != null && dEl > p.elTolM) continue;
           if (dEl < bestEl || (dEl === bestEl && d < bestD)) {
             best = p;
             bestEl = dEl;

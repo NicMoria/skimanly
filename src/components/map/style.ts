@@ -4,8 +4,8 @@ import type {
   SourceSpecification,
   StyleSpecification,
 } from '@maplibre/maplibre-gl-style-spec';
-import type { BaseStyle, MapOverlays } from '@/lib/types';
-import { HALO, INK, INK_SOFT, MAP_BACKGROUND, RISK_COLORS, SKY, SNOW_COLORS } from './colors';
+import type { MapOverlays } from '@/lib/types';
+import { HALO, INK, INK_SOFT, MAP_BACKGROUND, RISK_COLORS, ROUTE_BLUE, SKY, SNOW_COLORS } from './colors';
 import { DONUT_PREFIX } from './images';
 import { EMPTY_FC, HIDDEN_RAMP } from './geo';
 
@@ -31,14 +31,9 @@ const wmts = (layer: string, fmt: 'jpeg' | 'png') =>
 
 // ─────────────── ids ───────────────
 
-export const BASE_LAYERS: Record<BaseStyle, string> = {
-  winter: 'base-winter',
-  aerial: 'base-aerial',
-};
-
 export const OVERLAY_LAYERS: Record<keyof MapOverlays, string[]> = {
   slope: ['ov-slope'],
-  skiRoutes: ['ov-skiroutes'],
+  skiRoutes: ['net-casing', 'net-line', 'net-hit'],
   wildlife: ['ov-wildlife'],
   danger: ['danger-fill', 'danger-line'],
   snow: ['snow-circle', 'snow-label'],
@@ -50,6 +45,9 @@ export const L = {
   dangerLine: 'danger-line',
   snowCircle: 'snow-circle',
   snowLabel: 'snow-label',
+  netCasing: 'net-casing',
+  netLine: 'net-line',
+  netHit: 'net-hit',
   altCasing: 'alt-casing',
   altLine: 'alt-line',
   altHit: 'alt-hit',
@@ -59,6 +57,8 @@ export const L = {
   routeLine: 'route-line',
   routeStart: 'route-start',
   routeStartLabel: 'route-start-label',
+  routeTurn: 'route-turn',
+  routeTurnLabel: 'route-turn-label',
   cluster: 'tour-cluster',
   tourShadow: 'tour-shadow',
   tourPoint: 'tour-point',
@@ -75,15 +75,20 @@ export const S = {
   shade: 'dem-shade',
   regions: 'regions',
   snow: 'snow',
+  lines: 'route-lines',
   route: 'route',
   routeStart: 'route-start',
+  routeTurn: 'route-turn',
   alts: 'alt-routes',
   tours: 'tours',
   selected: 'selected',
 } as const;
 
 /** Layers a tap can hit, in priority order. */
-export const TAP_LAYERS = [L.selPoint, L.tourPoint, L.altHit, L.cluster] as const;
+export const TAP_LAYERS = [L.selPoint, L.tourPoint, L.altHit, L.netHit, L.cluster] as const;
+
+/** Route lines appear from this zoom (below it they would be a solid blue mesh). */
+export const NET_MIN_ZOOM = 10;
 
 export const TERRAIN_EXAGGERATION = 1.4;
 
@@ -170,12 +175,10 @@ function raster(layer: string, fmt: 'jpeg' | 'png', maxzoom: number): SourceSpec
 
 const vis = (on: boolean) => (on ? 'visible' : 'none') as 'visible' | 'none';
 
-export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecification {
+export function buildStyle(overlays: MapOverlays): StyleSpecification {
   const sources: Record<string, SourceSpecification> = {
     'src-winter': raster('ch.swisstopo.pixelkarte-farbe-winter', 'jpeg', 18),
-    'src-aerial': raster('ch.swisstopo.swissimage', 'jpeg', 19),
     'src-slope': raster('ch.swisstopo.hangneigung-ueber_30', 'png', 17),
-    'src-skiroutes': raster('ch.swisstopo-karto.skitouren', 'png', 17),
     'src-wildlife': raster('ch.bafu.wrz-wildruhezonen_portal', 'png', 18),
     // Two DEM sources on purpose: MapLibre renders terrain and hillshade better from separate sources.
     [S.terrain]: {
@@ -196,8 +199,10 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
     },
     [S.regions]: { type: 'geojson', data: EMPTY_FC },
     [S.snow]: { type: 'geojson', data: EMPTY_FC },
+    [S.lines]: { type: 'geojson', data: EMPTY_FC },
     [S.route]: { type: 'geojson', data: EMPTY_FC, lineMetrics: true },
     [S.routeStart]: { type: 'geojson', data: EMPTY_FC },
+    [S.routeTurn]: { type: 'geojson', data: EMPTY_FC },
     [S.alts]: { type: 'geojson', data: EMPTY_FC },
     [S.tours]: {
       type: 'geojson',
@@ -217,19 +222,11 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
   const layers: LayerSpecification[] = [
     { id: 'background', type: 'background', paint: { 'background-color': MAP_BACKGROUND } },
 
-    // base maps (exactly one visible)
+    // base map: the swisstopo winter national map (winter only — no summer or aerial map)
     {
-      id: BASE_LAYERS.winter,
+      id: 'base-winter',
       type: 'raster',
       source: 'src-winter',
-      layout: { visibility: vis(base === 'winter') },
-      paint: { 'raster-fade-duration': 250 },
-    },
-    {
-      id: BASE_LAYERS.aerial,
-      type: 'raster',
-      source: 'src-aerial',
-      layout: { visibility: vis(base === 'aerial') },
       paint: { 'raster-fade-duration': 250 },
     },
     {
@@ -237,7 +234,6 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       type: 'hillshade',
       source: S.shade,
       minzoom: 9,
-      layout: { visibility: vis(base === 'winter') },
       paint: {
         'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 9, 0.12, 13, 0.22],
         'hillshade-shadow-color': '#2c3e5c',
@@ -260,13 +256,6 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       source: 'src-wildlife',
       layout: { visibility: vis(overlays.wildlife) },
       paint: { 'raster-opacity': 0.6 },
-    },
-    {
-      id: 'ov-skiroutes',
-      type: 'raster',
-      source: 'src-skiroutes',
-      layout: { visibility: vis(overlays.skiRoutes) },
-      paint: { 'raster-opacity': 0.9 },
     },
 
     // SLF danger levels per micro-region
@@ -322,6 +311,44 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       },
     },
 
+    // the route network: every tour and network section as a thin swisstopo-blue line; tap one to open it.
+    // Sections without a route description (k = 1) are dashed.
+    {
+      id: L.netCasing,
+      type: 'line',
+      source: S.lines,
+      minzoom: NET_MIN_ZOOM,
+      layout: { visibility: vis(overlays.skiRoutes), 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#ffffff',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.6, 13, 4, 16, 5.5],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.35, 12, 0.7],
+      },
+    },
+    {
+      id: L.netLine,
+      type: 'line',
+      source: S.lines,
+      minzoom: NET_MIN_ZOOM,
+      layout: { visibility: vis(overlays.skiRoutes), 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ROUTE_BLUE,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 13, 1.9, 16, 3],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.55, 12, 0.9],
+        'line-dasharray': ['case', ['==', ['get', 'k'], 1], ['literal', [2, 1.6]], ['literal', [1, 0]]],
+      },
+    },
+    {
+      // invisible, finger-wide hit area (transparent colour keeps it hit-testable)
+      id: L.netHit,
+      type: 'line',
+      source: S.lines,
+      minzoom: NET_MIN_ZOOM,
+      layout: { visibility: vis(overlays.skiRoutes), 'line-cap': 'round', 'line-join': 'round' },
+      // opacity 0: MapLibre skips drawing it, while taps still find it (queryRenderedFeatures)
+      paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': 22 },
+    },
+
     // other routes to the selected summit: thin dashed lines in their verdict colour, tap to switch
     {
       id: L.altCasing,
@@ -352,7 +379,7 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       type: 'line',
       source: S.alts,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': 'rgba(0,0,0,0)', 'line-width': 26 },
+      paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': 26 },
     },
     {
       id: L.altLabel,
@@ -481,6 +508,19 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       },
     },
 
+    // where you turn around (your own version of the route): a white ring, so it never reads as a verdict
+    {
+      id: L.routeTurn,
+      type: 'circle',
+      source: S.routeTurn,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 5, 13, 7],
+        'circle-color': '#ffffff',
+        'circle-stroke-color': INK,
+        'circle-stroke-width': 3,
+      },
+    },
+
     // selected summit
     {
       id: L.selHalo,
@@ -572,6 +612,27 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
         'text-size': 12,
         'text-variable-anchor': ['left', 'right', 'bottom', 'top'],
         'text-radial-offset': 0.8,
+        'text-justify': 'auto',
+        'text-max-width': 12,
+      },
+      paint: {
+        'text-color': INK,
+        'text-halo-color': HALO,
+        'text-halo-width': 1.6,
+        'text-halo-blur': 0.4,
+      },
+    },
+    {
+      id: L.routeTurnLabel,
+      type: 'symbol',
+      source: S.routeTurn,
+      minzoom: 10,
+      layout: {
+        'text-field': summitLabel(),
+        'text-font': [FONT_BOLD],
+        'text-size': 12,
+        'text-variable-anchor': ['left', 'right', 'bottom', 'top'],
+        'text-radial-offset': 0.9,
         'text-justify': 'auto',
         'text-max-width': 12,
       },

@@ -71,7 +71,7 @@ body {
 }
 
 /* ───────────── First-visit intro (src/components/IntroSplash.tsx) ─────────────
-   Timeline (s): dawn + skin track 0.2–1.25 · summit 1.22 · carve 1.3–2.0 · name 1.85 · tag 2.2 · lift-off 2.75–3.35.
+   Timeline (s): dawn + skin track 0.28–1.75 · summit 1.71 · carve 1.82–2.8 · name 2.59 · tag 3.08 · lift-off 3.85–4.65.
    Keep INTRO_TOTAL_MS in src/lib/intro.ts ≥ the end of the lift-off. */
 .intro {
   position: fixed;
@@ -91,7 +91,7 @@ body {
   user-select: none;
   -webkit-user-select: none;
   will-change: transform;
-  animation: intro-exit 600ms cubic-bezier(0.32, 0.72, 0, 1) 2750ms forwards;
+  animation: intro-exit 800ms cubic-bezier(0.32, 0.72, 0, 1) 3850ms forwards;
 }
 .intro::before {
   content: '';
@@ -99,12 +99,12 @@ body {
   inset: 0;
   pointer-events: none;
   background: radial-gradient(70% 42% at 56% 30%, rgba(255, 150, 110, 0.3), transparent 70%);
-  animation: intro-fade-in 1300ms ease-out 200ms both;
+  animation: intro-fade-in 1800ms ease-out 280ms both;
 }
 .intro.is-skipping {
   /* Keep the lift-off in the list (same name and timing) so a tap during it fades from where it is, not from the top. */
   animation:
-    intro-exit 600ms cubic-bezier(0.32, 0.72, 0, 1) 2750ms forwards,
+    intro-exit 800ms cubic-bezier(0.32, 0.72, 0, 1) 3850ms forwards,
     intro-skip 300ms ease-out forwards;
 }
 html.intro-seen .intro {
@@ -117,13 +117,13 @@ html.intro-seen .intro {
   width: min(92vw, 440px, max(140px, calc((100svh - 200px) * 1.25)));
   height: auto;
   overflow: visible;
-  animation: intro-rise 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: intro-rise 950ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .intro-stars {
-  animation: intro-stars 1200ms ease-in 500ms forwards;
+  animation: intro-stars 1700ms ease-in 700ms forwards;
 }
 .intro-glow {
-  animation: intro-fade-in 1300ms ease-out 200ms both;
+  animation: intro-fade-in 1800ms ease-out 280ms both;
 }
 .intro-skin-reveal,
 .intro-carve,
@@ -132,17 +132,17 @@ html.intro-seen .intro {
   stroke-dashoffset: 1.05;
 }
 .intro-skin-reveal {
-  animation: intro-draw 950ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 300ms forwards;
+  animation: intro-draw 1330ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 420ms forwards;
 }
 .intro-burst {
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: intro-burst 650ms ease-out 1220ms forwards;
+  animation: intro-burst 900ms ease-out 1710ms forwards;
 }
 /* Gravity: the descent accelerates. */
 .intro-carve {
-  animation: intro-draw 700ms cubic-bezier(0.5, 0, 0.75, 0.35) 1300ms forwards;
+  animation: intro-draw 980ms cubic-bezier(0.5, 0, 0.75, 0.35) 1820ms forwards;
 }
 .intro-word {
   position: relative;
@@ -161,7 +161,7 @@ html.intro-seen .intro {
   text-transform: uppercase;
   color: #f4f7fb;
   text-shadow: 0 2px 28px rgba(255, 138, 91, 0.28);
-  animation: intro-wipe 550ms cubic-bezier(0.22, 1, 0.36, 1) 1850ms both;
+  animation: intro-wipe 770ms cubic-bezier(0.22, 1, 0.36, 1) 2590ms both;
 }
 .intro-underline {
   width: 100%;
@@ -169,7 +169,7 @@ html.intro-seen .intro {
   margin-top: 6px;
 }
 .intro-underline path {
-  animation: intro-draw 550ms cubic-bezier(0.22, 1, 0.36, 1) 1850ms forwards;
+  animation: intro-draw 770ms cubic-bezier(0.22, 1, 0.36, 1) 2590ms forwards;
 }
 .intro-tag {
   margin-top: 14px;
@@ -177,7 +177,7 @@ html.intro-seen .intro {
   font-weight: 500;
   letter-spacing: 0.01em;
   color: rgba(238, 243, 248, 0.72);
-  animation: intro-up 450ms ease-out 2200ms both;
+  animation: intro-up 630ms ease-out 3080ms both;
 }
 @keyframes intro-exit {
   from {

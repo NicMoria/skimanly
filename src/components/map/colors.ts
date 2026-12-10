@@ -28,6 +28,8 @@ export const INK_SOFT = '#475569'; // secondary label text (elevation)
 export const HALO = 'rgba(255,255,255,0.92)';
 export const SHADOW = 'rgba(15,23,42,0.28)';
 export const USER_BLUE = '#2563eb';
+/** Route network lines: the blue of swisstopo's ski-route map, so the lines look like the official ones. */
+export const ROUTE_BLUE = '#1d4ed8';
 
 /** Snow-station colours: depth only → icy blue; fresh snow in the last 24 h → deeper blue/violet. */
 export const SNOW_COLORS = {

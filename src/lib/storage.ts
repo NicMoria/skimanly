@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** localStorage keys used by the app (versioned so a format change can't break old installs). */
 export const STORAGE_KEYS = {
-  saved: 'skitour.saved.v1',
+  saved: 'skitour.saved.v1', // old saved list (ids), carried over into favorites once
+  favorites: 'skitour.favorites.v2',
   layers: 'skitour.layers.v1',
   hint: 'skitour.hint.v1',
 } as const;
@@ -55,7 +56,7 @@ export function usePersistentState<T>(
     (next: T | ((prev: T) => T)) => {
       setValue((prev) => {
         const v = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
-        writeStore(key, v);
+        if (v !== prev) writeStore(key, v);
         return v;
       });
     },

@@ -5,12 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   LIMITED_OUT_ERROR,
+  OpenedSlope,
+  chainNetwork,
   chainParts,
   checkSteepAspect,
   nearEnd,
   orientTrack,
   placeQueries,
+  regionOrder,
+  prefixBreak,
   regionRanges,
+  sectionName,
   smoothAspect,
   startLabel,
   startLabelFrom,
@@ -108,6 +113,97 @@ describe('chainParts / withSpur (Y-shaped routes)', () => {
   });
 });
 
+describe('chainNetwork (network sections)', () => {
+  const f = (fid, ...pts) => ({ fid, pts });
+  const gaps = (pts) => pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+  const len = (pts) => gaps(pts).reduce((a, b) => a + b, 0);
+
+  it('splits a Y junction into three sections, one per arm', () => {
+    const { chains } = chainNetwork([
+      f(1, [0, 0], [0, 500], [0, 1000]), // valley → junction J = [0, 1000]
+      f(2, [0, 1000], [400, 1400]), // J → summit A
+      f(3, [10, 1008], [-400, 1500]), // starts 13 m from J → summit B
+    ]);
+    expect(chains).toHaveLength(3);
+    expect(chains.map((c) => c.fids).sort()).toEqual([[1], [2], [3]]);
+    expect(chains.every((c) => !c.closed)).toBe(true);
+  });
+
+  it('chains a line split in 3 parts with mixed directions into one continuous section', () => {
+    const { chains } = chainNetwork([
+      f(7, [0, 0], [100, 0]),
+      f(5, [300, 0], [200, 0], [100, 0]), // reversed against the others
+      f(9, [310, 5], [400, 0], [500, 0]), // starts 11 m from the end of fid 5: snapped, joined
+    ]);
+    expect(chains).toHaveLength(1);
+    const [c] = chains;
+    expect(c.closed).toBe(false);
+    expect([...c.fids].sort()).toEqual([5, 7, 9]);
+    expect(c.fids[1]).toBe(5); // the middle part stays in the middle
+    // continuous, monotonic along x, ends at the free ends, nothing bridged wider than the snap distance
+    expect(Math.max(...gaps(c.pts))).toBeLessThanOrEqual(100);
+    const xs = c.pts.map((p) => p[0]);
+    const asc = xs[0] < xs[xs.length - 1] ? xs : [...xs].reverse();
+    expect(asc).toEqual([...asc].sort((a, b) => a - b));
+    expect([xs[0], xs[xs.length - 1]].sort((a, b) => a - b)).toEqual([0, 500]);
+    expect(c.pts.filter((p) => p[0] === 100 && p[1] === 0)).toHaveLength(1); // shared end kept once
+    expect(len(c.pts)).toBeCloseTo(100 + 200 + Math.hypot(10, 5) + Math.hypot(90, 5) + 100, 6); // + the 11 m join
+  });
+
+  it('closes a loop of three parts, and a single-line loop', () => {
+    const { chains } = chainNetwork([
+      f(1, [0, 0], [100, 0]),
+      f(2, [100, 0], [50, 80]),
+      f(3, [0, 0], [50, 80]), // runs against the loop direction
+      f(4, [1000, 0], [1200, 0], [1200, 200], [1010, 10]), // ends 14 m apart: one closed line
+    ]);
+    expect(chains).toHaveLength(2);
+    const tri = chains.find((c) => c.fids.length === 3);
+    expect(tri.closed).toBe(true);
+    expect(tri.pts[0]).toEqual(tri.pts[tri.pts.length - 1]);
+    expect(len(tri.pts)).toBeCloseTo(100 + 2 * Math.hypot(50, 80), 6);
+    const one = chains.find((c) => c.fids[0] === 4);
+    expect(one.closed).toBe(true);
+    expect(one.fids).toEqual([4]);
+  });
+
+  it('never bridges a gap wider than the snap distance', () => {
+    const r = chainNetwork(
+      [
+        f(1, [0, 0], [100, 0]),
+        f(2, [126, 0], [300, 0]), // 26 m gap: two sections
+        f(3, [324, 0], [500, 0]), // 24 m gap to fid 2: joined
+      ],
+      25,
+    );
+    expect(r.chains.map((c) => [...c.fids].sort()).sort()).toEqual([[1], [2, 3]]);
+    // single linkage: two ends 40 m apart are not joined through a third end between them either
+    const y = chainNetwork([f(1, [0, 0], [100, 0]), f(2, [120, 0], [300, 0]), f(3, [140, 0], [140, 300])], 25);
+    expect(y.chains).toHaveLength(3);
+  });
+
+  it('leaves out bits shorter than the snap distance instead of letting them split a line', () => {
+    const r = chainNetwork([f(1, [0, 0], [100, 0]), f(2, [100, 0], [108, 0]), f(3, [110, 0], [300, 0])], 25);
+    expect(r.tiny).toEqual([2]);
+    expect(r.chains.map((c) => [...c.fids].sort())).toEqual([[1, 3]]);
+  });
+});
+
+describe('section names (no lookups)', () => {
+  const summits = [
+    { lat: 46.95, lon: 8.7, n: 'Chaiserstock' },
+    { lat: 46.93, lon: 8.66, n: 'Lidernenhütte SAC' },
+  ];
+  it('names a section after the nearest SAC summit within 8 km', () => {
+    expect(sectionName(46.931, 8.661, summits)).toBe('Route near Lidernenhütte SAC');
+    expect(sectionName(46.949, 8.699, summits)).toBe('Route near Chaiserstock');
+  });
+  it('falls back to a plain label when no summit is that close', () => {
+    expect(sectionName(46.5, 8.0, summits)).toBe('Ski route section');
+    expect(sectionName(46.93, 8.66, [{ lat: 46.93, lon: 8.66, n: '' }])).toBe('Ski route section');
+  });
+});
+
 describe('start labels', () => {
   it.each([
     ['Vom Wägitalersee mit Abfahrt über Tannstofel', ['Wägitalersee']],
@@ -201,6 +297,74 @@ describe('orientation and summit', () => {
     expect(summitElevation(2900, true, 2400)).toEqual({ el: 2900, replaced: false });
     expect(summitElevation(2000, true, 2400)).toEqual({ el: 2400, replaced: true });
     expect(summitElevation(0, true, 2401.4)).toEqual({ el: 2401, replaced: false });
+  });
+});
+
+describe('regions list order (regionOrder)', () => {
+  it('keeps the previous list exactly as it was and appends new regions, sorted among themselves', () => {
+    const prev = ['CH-1111', 'CH-4222', 'CH-2333']; // whatever order the previous build had
+    expect(regionOrder(prev, ['CH-9000', 'CH-2333', 'CH-1500', 'CH-1111', 'CH-9000'])).toEqual(['CH-1111', 'CH-4222', 'CH-2333', 'CH-1500', 'CH-9000']);
+  });
+
+  it('never drops a region that no tour or section uses any more, nor moves any index', () => {
+    const prev = ['CH-1111', 'CH-2222', 'CH-3333'];
+    const next = regionOrder(prev, ['CH-3333', 'CH-0001']); // CH-1111 and CH-2222 unused now; CH-0001 sorts first
+    expect(next).toEqual(['CH-1111', 'CH-2222', 'CH-3333', 'CH-0001']);
+    prev.forEach((id, i) => expect(next.indexOf(id)).toBe(i));
+    expect(regionOrder(prev, [])).toEqual(prev);
+  });
+
+  it('sorts a first build (no previous list) and refuses a previous list with duplicates', () => {
+    expect(regionOrder([], ['CH-3', 'CH-1', 'CH-2', 'CH-1'])).toEqual(['CH-1', 'CH-2', 'CH-3']);
+    expect(() => regionOrder(['CH-1', 'CH-1'], ['CH-2'])).toThrow(/duplicate/);
+  });
+
+  it('finds where a list leaves the committed one (a failed build left a moved index on disk)', () => {
+    const committed = ['CH-1111', 'CH-1112', 'CH-2000'];
+    expect(prefixBreak(committed, [...committed, 'CH-9000'])).toBe(-1);
+    expect(prefixBreak(committed, ['CH-1112', 'CH-1111', 'CH-2000'])).toBe(0);
+    expect(prefixBreak(committed, ['CH-1111', 'CH-1112'])).toBe(2);
+    expect(prefixBreak([], ['CH-1'])).toBe(-1);
+  });
+});
+
+describe('opened slope tiles and later downloads', () => {
+  // raw class tiles by "x/y": tile 0/0 has a 4 px wide class-2 stripe on its east edge (columns 252–255); its east
+  // neighbour 1/0 is flat (no steep pixels), but is only downloaded later
+  const stripe = new Uint8Array(65536);
+  for (let y = 0; y < 256; y++) for (let x = 252; x < 256; x++) stripe[(y << 8) | x] = 2;
+  const fakeRaw = (onDiskKeys) => {
+    const data = new Map([['0/0', stripe], ['1/0', null]]);
+    const disk = new Set(onDiskKeys);
+    return {
+      onDisk: (x, y) => disk.has(`${x}/${y}`),
+      get: (x, y) => {
+        if (!disk.has(`${x}/${y}`)) throw new Error(`tile ${x}/${y} not downloaded`);
+        return data.get(`${x}/${y}`) ?? null;
+      },
+      download: async (keys) => {
+        for (const k of keys) disk.add(k);
+      },
+    };
+  };
+  const at = (tile, x, y) => (tile ? tile[(y << 8) | x] : 0);
+
+  it('recomputes a cached tile once its missing neighbour is downloaded', async () => {
+    const opened = new OpenedSlope(fakeRaw(['0/0']), 2, 10);
+    // neighbour missing: the edge is clamped, so the stripe looks ≥ 5 px wide and survives the 5×5 opening
+    expect(at(opened.get(0, 0), 254, 128)).toBe(2);
+    await opened.download(new Set(['1/0']), 'test');
+    // with the flat neighbour the stripe is only 4 px wide: the opening removes it (as a fresh computation does)
+    expect(at(opened.get(0, 0), 254, 128)).toBe(0);
+    const fresh = new OpenedSlope(fakeRaw(['0/0', '1/0']), 2, 10);
+    expect(opened.get(0, 0)).toEqual(fresh.get(0, 0));
+  });
+
+  it('keeps cached tiles when nothing new arrives', async () => {
+    const opened = new OpenedSlope(fakeRaw(['0/0']), 2, 10);
+    const before = opened.get(0, 0);
+    await opened.download(new Set(['0/0']), 'test'); // already on disk
+    expect(opened.get(0, 0)).toBe(before);
   });
 });
 

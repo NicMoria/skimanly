@@ -5,8 +5,18 @@
  * Builds (contract: src/lib/types.ts):
  *   public/data/tours-index.json   TourIndexFile  (all tours, WITHOUT fingerprints — for the browser)
  *   src/data/tours-index.full.json TourIndexFile  (same + terrain fingerprints `f` — server-only, /api/ratings)
- *   public/data/tours/{id}.json    TourDetail     (densified ~30 m track with terrain per sample)
+ *   public/data/tours/{id}.json    TourDetail     (densified ~30 m track with terrain per sample; tours st-<fid> and
+ *                                                  network sections sn-<fid>)
+ *   public/data/tour-lines.json    TourLinesFile  (every tour and network section as one simplified map line, plus
+ *                                                  the section entries; sections are never in the tour index)
+ *   src/data/section-summits.json  { v, generatedAt, points: [lat, lon, el][] } — the top of every section entry in
+ *                                                  tour-lines.json (server-only: /api/weather serves only known points)
  *   public/data/regions.geojson    SLF/EAWS micro-regions (properties: {id})
+ *   scripts/.cache/sections-fids.json  the swisstopo fids of each section, in track direction (build record only)
+ *
+ * Region indexes never move: the `regions` list keeps the previous build's order exactly (read from the
+ * tours-index.json being replaced) and appends new region ids at the end (regionOrder), because a phone keeps the
+ * index it loaded while it fetches detail files of a newer build.
  *
  * Sources (all open data, keyless):
  *   - swisstopo ski touring routes  ch.swisstopo-karto.skitouren (GeoPackage, LV95)
@@ -23,10 +33,15 @@
  * Usage:
  *   node scripts/build-tours.mjs                    full build → public/data
  *   node scripts/build-tours.mjs --max-minutes=9    stop downloading after 9 min (exit 75, re-run to continue)
- *   node scripts/build-tours.mjs --no-unnamed       only SAC routes (skip the unnamed network segments)
+ *   node scripts/build-tours.mjs --no-unnamed       only SAC routes (skip the unnamed network segments as tours)
+ *   node scripts/build-tours.mjs --no-sections      no network sections (tour-lines.json then holds the tours only)
  *   node scripts/build-tours.mjs --limit=40 --out=/tmp/x          quick dev run on the first 40 routes
- *   node scripts/build-tours.mjs --only=st-126,st-547 --out=/tmp/x   dev run on chosen tours
+ *   node scripts/build-tours.mjs --only=st-126,st-547 --out=/tmp/x   dev run on chosen tours (or sections: sn-…)
  *     (--limit/--only refuse to run without an --out outside public/data and src: a partial build prunes detail files)
+ *     A partial run still decides on ALL routes which tours exist (DEM, start places, orientation, the unnamed-tour
+ *     filters and names), so the lines that are sections, what covers them and what names them are those of a full
+ *     build; only slope classes, aspect, wildlife zones, stations and the output are limited. A chosen route therefore
+ *     comes out as in a full build (on a cold cache that means the DEM tiles and lookups of every route first).
  *   node scripts/build-tours.mjs --validate-only    re-validate existing outputs, print the report
  */
 import fs from 'node:fs';
@@ -36,6 +51,8 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+
+import { buildLines, decodePolyline, sectionSummitsFile } from './lines.mjs';
 
 const require = createRequire(import.meta.url);
 const initSqlJs = require('sql.js');
@@ -59,6 +76,10 @@ const IS_REAL_OUT = isInside(OUT, REAL_OUT, true);
 // Full index WITH terrain fingerprints is server-only (imported by /api/ratings); the public index omits `f` and `rr`
 // so phones download ~0.9 MB less. Dev runs with --out keep both files side by side.
 const FULL_INDEX = IS_REAL_OUT ? path.join(ROOT, 'src', 'data', 'tours-index.full.json') : path.join(OUT, 'tours-index.full.json');
+// Tops of the network sections: the only points besides tour summits that /api/weather serves (server-only as well).
+const SECTION_SUMMITS = IS_REAL_OUT ? path.join(ROOT, 'src', 'data', 'section-summits.json') : path.join(OUT, 'section-summits.json');
+// Build records (not app data): a dev run (--out) keeps its own next to its outputs, never replacing the real build's.
+const RECORDS = IS_REAL_OUT ? CACHE : OUT;
 const MAX_MS = ARGS['max-minutes'] ? Number(ARGS['max-minutes']) * 60_000 : Infinity;
 const LIMIT = ARGS.limit ? Number(ARGS.limit) : 0;
 const ONLY = ARGS.only ? new Set(String(ARGS.only).split(',').map((x) => x.trim())) : null; // dev: --only=st-126,st-547
@@ -97,6 +118,7 @@ function isInside(dir, root, same = false) {
   }
 }
 const WITH_UNNAMED = !ARGS['no-unnamed'];
+const WITH_SECTIONS = !ARGS['no-sections'];
 const T0 = Date.now();
 
 const UA = 'skitour-planner-build/2.0 (open-data build script)';
@@ -130,6 +152,13 @@ const MAX_CHAIN_GAP_M = 500; // multi-part routes: parts farther away than this 
 const UNNAMED_MIN_LEN_M = 2500; // unnamed network segments: keep only real tours
 const UNNAMED_MIN_RELIEF_M = 400;
 const UNNAMED_MAX_OVERLAP = 0.5; // share of samples within 60 m of a SAC route → duplicate
+// Network sections: the unnamed lines that are not listed as tours (connectors, side variants), chained through
+// their shared ends and opened from the map like a tour, but never listed as one.
+const SECTION_SNAP_M = 25; // line ends this close meet at one node; wider gaps are never bridged
+const SECTION_MIN_LEN_M = 150;
+const SECTION_COVER_M = 60; // a section sample this close to an index tour's track is covered by that tour …
+const SECTION_MAX_COVERED = 0.8; // … and a section with this share of covered samples is dropped (the tour shows it)
+const SECTION_NAME_M = 8000; // a section is named after the nearest SAC summit within this distance
 const STATION_MAX_KM = 30;
 // SLF reduction method: the decisive steepness is that of a slope section, not of single pixels.
 // A grey-scale opening of the class raster with a 5×5 px (≈33 m × 33 m at z14) square removes narrower features
@@ -554,6 +583,88 @@ function chainParts(rawParts) {
 }
 
 /**
+ * Chains separate line features into network sections (LV95 metres). Line ends within snapM of each other meet at
+ * one node (single linkage). Features are joined only through nodes where exactly two ends meet (degree 2), so a
+ * chain runs from a junction or free end (degree ≠ 2) to the next one, or round a closed loop; parts are reversed
+ * where needed so each chain is one continuous line. Single linkage groups two ends only when they lie within snapM,
+ * so a degree-2 node never bridges a wider gap. Features shorter than snapM (both ends at one node) would only
+ * raise the degree of that node and split the lines meeting there: they are left out (`tiny`).
+ * features: [{ fid, pts: [[E, N], …] }] (in a fixed order, e.g. by fid) →
+ *   { chains: [{ fids (in chain order), pts, closed }], tiny: fids left out }
+ */
+function chainNetwork(features, snapM = SECTION_SNAP_M) {
+  const tiny = [];
+  const F = [];
+  for (const f of features) {
+    if (f.pts.length < 2) continue;
+    if (lineLen(f.pts) < snapM) tiny.push(f.fid);
+    else F.push(f);
+  }
+  const n = F.length * 2; // line end e: feature e >> 1, side e & 1 (0 = first point, 1 = last point)
+  const endPt = (e) => {
+    const p = F[e >> 1].pts;
+    return e & 1 ? p[p.length - 1] : p[0];
+  };
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (i) => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const grid = new Map();
+  const cell = (v) => Math.floor(v / snapM);
+  for (let e = 0; e < n; e++) {
+    const [x, y] = endPt(e);
+    const cx = cell(x);
+    const cy = cell(y);
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const o of grid.get(`${cx + dx},${cy + dy}`) ?? []) {
+          const [ox, oy] = endPt(o);
+          if (Math.hypot(ox - x, oy - y) > snapM) continue;
+          const a = find(e);
+          const b = find(o);
+          if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+        }
+    const k = `${cx},${cy}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(e);
+  }
+  const node = Array.from({ length: n }, (_, e) => find(e));
+  const ends = new Map(); // node → the line ends meeting there
+  for (let e = 0; e < n; e++) {
+    if (!ends.has(node[e])) ends.set(node[e], []);
+    ends.get(node[e]).push(e);
+  }
+  const used = new Uint8Array(F.length);
+  // Walk from line end e0 (at the chain's first node) through degree-2 nodes until a junction, a free end, or a
+  // feature already walked (back round a loop).
+  const walk = (e0) => {
+    const fids = [];
+    const pts = [];
+    let e = e0;
+    for (;;) {
+      const k = e >> 1;
+      used[k] = 1;
+      fids.push(F[k].fid);
+      const seg = e & 1 ? F[k].pts.slice().reverse() : F[k].pts;
+      const last = pts[pts.length - 1];
+      const join = last && Math.hypot(seg[0][0] - last[0], seg[0][1] - last[1]) <= 0.01; // same point: keep one
+      for (let i = join ? 1 : 0; i < seg.length; i++) pts.push(seg[i]);
+      const here = ends.get(node[e ^ 1]);
+      if (here.length !== 2) break;
+      const next = here[0] === (e ^ 1) ? here[1] : here[0];
+      if (used[next >> 1]) break;
+      e = next;
+    }
+    return { fids, pts, closed: node[e ^ 1] === node[e0] };
+  };
+  const chains = [];
+  for (let e = 0; e < n; e++) if (!used[e >> 1] && ends.get(node[e]).length !== 2) chains.push(walk(e));
+  for (let k = 0; k < F.length; k++) if (!used[k]) chains.push(walk(2 * k)); // closed loops: every node has degree 2
+  return { chains, tiny };
+}
+
+/**
  * Densified track with a summit spur attached. The chain's samples stay exactly as they were (no terrain of the
  * track is lost or shifted); the spur is resampled from the chain sample nearest its junction. Off the inside of the
  * chain it is walked out and back, so the summit becomes an inner sample; at a chain end it extends the track.
@@ -690,12 +801,33 @@ const slope = new TileStore({ name: 'slope30', z: SLOPE_Z, url: URLS.slope, deco
 /**
  * Slope classes after a grey-scale morphological opening (erosion then dilation, square of (2r+1)² px).
  * Neighbour tiles that were not downloaded are edge-clamped; this never affects pixels inside a sample's
- * search disk because slopeTileKeys() downloads every tile within NC radius + 2 px.
+ * search disk because slopeTileKeys() downloads every tile within NC radius + 2 px. An opened tile is cached, so
+ * one computed while a neighbour was missing is wrong along that edge once the neighbour arrives (the sections'
+ * download after the tours' pass): download() therefore drops every cached tile next to a newly downloaded one.
  */
 class OpenedSlope {
   constructor(raw, r, max) {
     Object.assign(this, { raw, r, max });
     this.lru = new Map();
+  }
+  /** Downloads raw tiles (TileStore.download) and forgets the opened tiles around each new one (see above). */
+  async download(keys, label) {
+    const fresh = [...keys].filter((k) => {
+      const [x, y] = k.split('/').map(Number);
+      return !this.raw.onDisk(x, y);
+    });
+    try {
+      await this.raw.download(keys, label);
+    } finally {
+      this.forgetAround(fresh); // also after a partial failure: whatever did arrive changes its neighbours
+    }
+  }
+  /** Drops the cached opened tiles in the 3×3 tile neighbourhood of each key ("x/y"); they are recomputed on use. */
+  forgetAround(keys) {
+    for (const k of keys) {
+      const [x, y] = k.split('/').map(Number);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) this.lru.delete((x + dx) * 65536 + (y + dy));
+    }
   }
   rawTile(tx, ty) {
     return this.raw.onDisk(tx, ty) ? this.raw.get(tx, ty) || 0 : undefined; // 0 = all < 30°, undefined = unknown
@@ -877,8 +1009,9 @@ function checkSteepAspect(a, b, c) {
  * Final aspects, once slope classes are known: steep samples (sc ≥ 1) that the DEM calls flat get the aspect of the
  * steep ground beside them (steepAspectFromDem, checkSteepAspect), then the mode filter smooths flicker without ever
  * turning a steep sample's aspect into -1 or a steep -1 (ambiguous: any aspect) into a neighbour's aspect.
+ * tally(key) counts the steep-aspect decisions (the tours' report counts; sections keep their own).
  */
-function terrainAspect(t) {
+function terrainAspect(t, tally = count) {
   const n = t.lat.length;
   const raw = t.aspRaw.slice();
   const steep = t.sc.map((c) => c >= 1);
@@ -892,7 +1025,7 @@ function terrainAspect(t) {
     const [px, py] = lonLatToPixel(t.lon[i], t.lat[i], DEM_Z);
     const cell = groundRes(t.lat[i], DEM_Z);
     raw[i] = checkSteepAspect(steepAspectFromDem((dx, dy) => demSobel(px + dx, py + dy, cell)), along(i, -1), along(i, 1));
-    count(raw[i] >= 0 ? 'steepAspectFromNeighbourhood' : 'steepAspectAmbiguous');
+    tally(raw[i] >= 0 ? 'steepAspectFromNeighbourhood' : 'steepAspectAmbiguous');
   }
   t.aspRaw = raw;
   t.asp = smoothAspect(raw, ASPECT_SMOOTH, steep);
@@ -1005,6 +1138,85 @@ function regionOf(regions, lon, lat, hint) {
   if (hint >= 0 && inRegion(lon, lat, regions[hint])) return hint;
   for (let i = 0; i < regions.length; i++) if (i !== hint && inRegion(lon, lat, regions[i])) return i;
   return -1;
+}
+
+/**
+ * The shared regions list (TourIndexFile.regions) that every ri / fingerprint / rr regionIdx in every file indexes.
+ * A phone keeps the index it loaded for the whole session while it fetches detail files of a newer build, so an index
+ * must never point to another region: the previous build's list stays exactly as it was (also a region no tour or
+ * section uses any more), and region ids new to this build are appended, sorted among themselves.
+ * previous: the replaced index's regions; used: the region ids this build references (any order, duplicates ok).
+ */
+function regionOrder(previous, used) {
+  if (new Set(previous).size !== previous.length) throw new Error('the previous regions list has duplicate ids: fix the index first');
+  const known = new Set(previous);
+  return [...previous, ...[...new Set(used)].filter((id) => !known.has(id)).sort()];
+}
+
+/**
+ * Regions list (and names) of the index these outputs replace, read before anything is written: OUT's
+ * tours-index.json; for a dev run into a fresh --out the real public/data one, so scratch builds index regions alike.
+ * None → empty (a first build). One that does not parse stops the build: guessing a new order would move indexes.
+ */
+/**
+ * The regions list of the committed index (git HEAD), or null without git / a committed index. Phones may hold that
+ * index while loading newer files, so its list must stay a prefix of every new one (checked in previousIndex and
+ * validate, also with --validate-only). A failed build leaves its own index on disk; HEAD's is the reference.
+ */
+function committedRegions() {
+  const got = committedIndexRegions();
+  if (!got && IS_REAL_OUT) log('regions: no committed index in git (HEAD:public/data/tours-index.json), so the committed-order check is skipped');
+  return got?.regions ?? null;
+}
+
+function committedIndexRegions() {
+  try {
+    const out = execFileSync('git', ['show', 'HEAD:public/data/tours-index.json'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const j = JSON.parse(out);
+    if (!Array.isArray(j.regions) || !j.regions.every((r) => typeof r === 'string' && r)) return null;
+    return { regions: j.regions, regionNames: j.regionNames && typeof j.regionNames === 'object' ? j.regionNames : {} };
+  } catch {
+    return null;
+  }
+}
+
+/** First index where `list` leaves `prefix`, or -1 when `prefix` is kept in place. */
+function prefixBreak(prefix, list) {
+  for (let i = 0; i < prefix.length; i++) if (list?.[i] !== prefix[i]) return i;
+  return -1;
+}
+
+function previousIndex() {
+  const head = committedIndexRegions();
+  const committed = head?.regions ?? null;
+  if (!head && IS_REAL_OUT) log('regions: no committed index in git (HEAD:public/data/tours-index.json), so the committed-order check is skipped');
+  const files = [path.join(OUT, 'tours-index.json')];
+  if (!IS_REAL_OUT) files.push(path.join(REAL_OUT, 'tours-index.json'));
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    let j;
+    try {
+      j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      throw new Error(`${file} does not parse (${e.message}): restore it (git checkout) so region indexes keep their order`);
+    }
+    if (!Array.isArray(j.regions) || j.regions.some((r) => typeof r !== 'string' || !r))
+      throw new Error(`${file} has no valid regions list: restore it (git checkout) so region indexes keep their order`);
+    const at = committed ? prefixBreak(committed, j.regions) : -1;
+    if (at >= 0)
+      throw new Error(
+        `${file}: its regions list leaves the committed one at index ${at} (${j.regions[at]} instead of ${committed[at]}), ` +
+          'probably from a failed build: restore it (git checkout -- public/data src/data) and build again',
+      );
+    return { file, regions: j.regions, regionNames: j.regionNames && typeof j.regionNames === 'object' ? j.regionNames : {} };
+  }
+  // No index on disk: keep git HEAD's order (and names), else a first build.
+  return head ? { file: 'HEAD:public/data/tours-index.json', regions: head.regions, regionNames: head.regionNames } : { file: null, regions: [], regionNames: {} };
 }
 
 /** Size-reduced copy of the micro-regions for the map (5 decimals, DP ≈ 20 m, validity checked). */
@@ -1308,19 +1520,26 @@ function setTrack(t, pts) {
   }
 }
 
+/**
+ * Tours from the GeoPackage rows. Also returns the raw parts of EVERY unnamed row (`unnamedRaw`, before the length
+ * filter of unnamed tours): the network sections are built from those that do not end up listed as tours.
+ */
 function buildGeometry(rows) {
   const tours = [];
+  const unnamedRaw = [];
   const chainStats = { multipart: 0, branches: 0, far: 0, droppedKm: 0, gaps: [] };
   for (const row of rows) {
     const named = !!(row.target_name && String(row.target_name).trim());
-    if (!named && !WITH_UNNAMED) continue;
+    if (!named && !WITH_UNNAMED && !WITH_SECTIONS) continue;
     let parts;
     try {
       parts = parseGpkgGeom(row.geom);
     } catch (e) {
-      fail('geometry', `fid ${row.fid}: ${e.message}`);
+      fail(named || WITH_UNNAMED ? 'geometry' : 'section geometry', `fid ${row.fid}: ${e.message}`);
       continue;
     }
+    if (!named && WITH_SECTIONS && parts?.length) unnamedRaw.push({ fid: row.fid, parts });
+    if (!named && !WITH_UNNAMED) continue;
     if (!parts || !parts.length) {
       if (named) fail('geometry', `fid ${row.fid}: empty geometry`);
       continue;
@@ -1351,7 +1570,7 @@ function buildGeometry(rows) {
     }
     tours.push(t);
   }
-  return { tours, chainStats };
+  return { tours, unnamedRaw, chainStats };
 }
 
 const SPUR_MIN_RISE_M = 50;
@@ -1400,8 +1619,9 @@ function spatialSort(tours) {
   tours.sort((a, b) => a._k - b._k);
 }
 
+/** Reverses every per-sample array, and a section's fids (chain order), so they follow the track direction. */
 function reverseTour(t) {
-  for (const k of ['lat', 'lon', 'lv95', 'el', 'asp', 'aspRaw', 'demSlope', 'ri']) if (t[k]) t[k].reverse();
+  for (const k of ['lat', 'lon', 'lv95', 'el', 'asp', 'aspRaw', 'demSlope', 'ri', 'fids']) if (t[k]) t[k].reverse();
 }
 
 function demGain(el) {
@@ -1598,7 +1818,237 @@ function fingerprint(t, regionIdxMap) {
   return f;
 }
 
+/**
+ * Orientation (sample 0 = start, see orientTrack), summit index si, cumulative distance d, SLF region per sample ri,
+ * lo / hi, and the summit region rgi (fallback: the nearest sample with a region within 1 km of track). The same step
+ * for tours and network sections (no target, start place or SAC figures: low end → high end or inner peak).
+ * tally(key) counts decisions for the report. Returns orientTrack's result.
+ */
+function orientAndLocate(t, regions, tally = () => {}) {
+  const n = t.el.length;
+  const o = orientTrack({
+    el: t.el,
+    target: Number(t.row.target_altitude) || 0,
+    asc: Number(t.row.ascent_altitude) || 0,
+    desc: Number(t.row.descent_altitude) || 0,
+    startEnd: t.startEnd ?? null,
+  });
+  if (o.reverse) {
+    reverseTour(t);
+    tally('reversed');
+  }
+  // a summit on an out-and-back spur is passed twice: the ascent reaches it the first time
+  t.si = t.lv95.findIndex((p) => p[0] === t.lv95[o.si][0] && p[1] === t.lv95[o.si][1]);
+  t.reversed = o.reverse;
+  t.targetOk = o.targetOk;
+  if (t.si !== n - 1) tally('summitInsideTrack');
+  if (t.el[0] > t.el[t.si]) tally('startAboveSummit');
+  t.d = t.lv95.map((p, i) => (i ? Math.hypot(p[0] - t.lv95[i - 1][0], p[1] - t.lv95[i - 1][1]) : 0));
+  for (let i = 1; i < n; i++) t.d[i] += t.d[i - 1];
+  let hint = -1;
+  t.ri = t.lat.map((la, i) => (hint = regionOf(regions, t.lon[i], la, hint)));
+  t.lo = Math.min(...t.el);
+  t.hi = Math.max(...t.el);
+  const si = t.si;
+  // summit region (fallback: nearest sample on the track with a region within 1 km)
+  let rgi = t.ri[si];
+  if (rgi < 0) {
+    for (let k = 1; k < n && rgi < 0; k++) {
+      for (const j of [si - k, si + k]) {
+        if (j >= 0 && j < n && t.ri[j] >= 0 && Math.abs(t.d[j] - t.d[si]) <= 1000) {
+          rgi = t.ri[j];
+          break;
+        }
+      }
+      if (Math.abs(t.d[Math.max(0, si - k)] - t.d[si]) > 1000 && Math.abs(t.d[Math.min(n - 1, si + k)] - t.d[si]) > 1000) break;
+    }
+    if (rgi >= 0) tally('summitRegionFallback');
+  }
+  t.rgi = rgi;
+  return o;
+}
+
+/** (E, N) → true when a sample of these tracks (t.lv95, LV95 metres) lies closer than radiusM (≤ 100 m grid cell). */
+function nearTracks(tracks, radiusM) {
+  const grid = new Map();
+  const cellKey = (E, N) => `${Math.floor(E / 100)},${Math.floor(N / 100)}`;
+  for (const t of tracks)
+    for (const [E, N] of t.lv95) {
+      const k = cellKey(E, N);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push([E, N]);
+    }
+  const r2 = radiusM * radiusM;
+  return (E, N) => {
+    const cx = Math.floor(E / 100);
+    const cy = Math.floor(N / 100);
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) for (const [x, y] of grid.get(`${cx + dx},${cy + dy}`) || []) if ((x - E) ** 2 + (y - N) ** 2 < r2) return true;
+    return false;
+  };
+}
+
+/**
+ * Name of a network section, without any lookup: "Route near <nearest SAC summit within maxM of its top>", else
+ * "Ski route section". summits: [{ lat, lon, n }] (the target names of the SAC routes); the first wins a tie.
+ */
+function sectionName(lat, lon, summits, maxM = SECTION_NAME_M) {
+  let best = null;
+  for (const s of summits) {
+    if (!s.n) continue;
+    const d = haversineM(lat, lon, s.lat, s.lon);
+    if (d <= maxM && (!best || d < best.d)) best = { d, n: s.n };
+  }
+  return best ? `Route near ${best.n}` : 'Ski route section';
+}
+
+/**
+ * Network sections (sn-<smallest fid>): the unnamed GeoPackage lines that are not listed as tours, chained through
+ * their shared ends (chainNetwork), then kept when ≥ SECTION_MIN_LEN_M long, inside the SLF regions (same rule as
+ * unnamed tours: ≥ half of the samples and the top) and not already shown by an index tour (< SECTION_MAX_COVERED of
+ * the samples within SECTION_COVER_M of any tour's track). They go through the same terrain steps as tours (DEM,
+ * orientation, regions, slope classes, aspect, wildlife zones, stations); a section that fails any of them is
+ * dropped and counted. tours: ALL final tours of a full build, also in a partial run (which lines are tours, their
+ * tracks cover lines, their SAC summits name the sections); --only / --limit pick among the chains that pass the
+ * cheap filters (length, regions, coverage), so a chosen section comes out as in a full build.
+ * Returns { sections, stats }; stats.fids: the swisstopo fids of each kept section, in track direction.
+ */
+async function buildSections({ unnamedRaw, tours, regions, hsStations }) {
+  const drop = { short: 0, region: 0, covered: 0, dem: 0, summitRegion: 0, slope: 0, wildlife: 0 };
+  const st = { unnamedRows: unnamedRaw.length, multiPartRows: unnamedRaw.filter((r) => r.parts.length > 1).length, listedAsTours: 0, candidates: 0, tiny: 0, chains: 0, closedChains: 0, dropped: drop, kept: 0, km: 0, orientation: {}, counts: {}, fids: {} };
+  const tally = (k) => (st.counts[k] = (st.counts[k] || 0) + 1); // never in the tours' counts
+  const asTour = new Set(tours.filter((t) => !t.named).map((t) => t.fid));
+  const features = [];
+  for (const { fid, parts } of unnamedRaw) {
+    if (asTour.has(fid)) {
+      st.listedAsTours++;
+      continue;
+    }
+    st.candidates++;
+    for (const p of parts) {
+      const q = dedupe(p);
+      if (q.length >= 2 && lineLen(q) > 1) features.push({ fid, pts: q });
+    }
+  }
+  const { chains, tiny } = chainNetwork(features, SECTION_SNAP_M);
+  st.tiny = tiny.length;
+  st.chains = chains.length;
+  st.closedChains = chains.filter((c) => c.closed).length;
+
+  let list = [];
+  const taken = new Set(); // a multi-part row split over two chains: the id (smallest fid) must stay unique
+  for (const c of chains) {
+    if (lineLen(c.pts) < SECTION_MIN_LEN_M) {
+      drop.short++;
+      continue;
+    }
+    const fid = Math.min(...c.fids);
+    if (taken.has(fid)) {
+      fail('section id', `sn-${fid}: a second chain with the same smallest fid (multi-part row) dropped`);
+      drop.duplicateId = (drop.duplicateId || 0) + 1;
+      continue;
+    }
+    taken.add(fid);
+    const s = { fid, id: `sn-${fid}`, named: false, section: true, fids: c.fids.slice(), row: {}, branches: [] };
+    setTrack(s, resample(c.pts, STEP_M).pts);
+    list.push(s);
+  }
+  list.sort((a, b) => a.fid - b.fid);
+
+  // inside the SLF regions (≥ half of the samples; the top is checked once it is known), not shown by a tour
+  const nearTour = nearTracks(tours, SECTION_COVER_M);
+  list = list.filter((s) => {
+    let hint = -1;
+    const inside = s.lat.filter((la, i) => (hint = regionOf(regions, s.lon[i], la, hint)) >= 0).length;
+    if (inside < s.lat.length * 0.5) return drop.region++, false;
+    if (s.lv95.filter(([E, N]) => nearTour(E, N)).length >= SECTION_MAX_COVERED * s.lv95.length) return drop.covered++, false;
+    return true;
+  });
+  log(`sections: ${list.length} of ${st.chains} chains left for terrain (dropped: < ${SECTION_MIN_LEN_M} m ${drop.short}, outside regions ${drop.region}, shown by a tour ${drop.covered})`);
+  if (ONLY) list = list.filter((s) => ONLY.has(s.id));
+  else if (LIMIT) list = list.slice(0, Math.ceil(LIMIT / 4));
+  if (ONLY || LIMIT) log(`sections: partial run, ${list.length} of them processed`);
+  spatialSort(list);
+
+  // DEM → orientation, regions, top
+  const demKeys = new Set();
+  for (const s of list) for (let i = 0; i < s.lat.length; i++) demTileKeys(s.lat[i], s.lon[i], demKeys);
+  await dem.download(demKeys, 'DEM tiles z12 (sections)');
+  list = list.filter((s) => {
+    try {
+      terrainDem(s);
+      return true;
+    } catch (e) {
+      fail('section dem', `${s.id}: ${e.message}`);
+      drop.dem++;
+      return false;
+    }
+  });
+  for (const s of list) {
+    const o = orientAndLocate(s, regions);
+    st.orientation[o.why] = (st.orientation[o.why] || 0) + 1;
+  }
+  list = list.filter((s) => {
+    if (s.rgi < 0 || s.ri.filter((r) => r >= 0).length < s.ri.length * 0.5) return drop.summitRegion++, false;
+    return true;
+  });
+
+  // slope classes, aspect
+  const slopeKeys = new Set();
+  for (const s of list) for (let i = 0; i < s.lat.length; i++) slopeTileKeys(s.lat[i], s.lon[i], slopeKeys);
+  await slopeOpened.download(slopeKeys, 'slope tiles z14 (sections)'); // also recomputes opened tiles next to new ones
+  list = list.filter((s) => {
+    try {
+      terrainSlope(s);
+      terrainAspect(s, tally);
+      return true;
+    } catch (e) {
+      fail('section slope', `${s.id}: ${e.message}`);
+      drop.slope++;
+      return false;
+    }
+  });
+
+  // names (no lookups): the nearest SAC summit
+  const summits = tours
+    .filter((t) => t.named)
+    .sort((a, b) => a.fid - b.fid)
+    .map((t) => ({ lat: t.lat[t.si], lon: t.lon[t.si], n: cleanTargetName(t.row.target_name) }));
+  for (const s of list) s.name = sectionName(s.lat[s.si], s.lon[s.si], summits);
+
+  // wildlife rest zones: a section whose lookup fails is dropped (an empty list would claim it crosses none)
+  await runPool(
+    list,
+    API_CONCURRENCY,
+    async (s) => {
+      try {
+        s.wz = await wildlifeZones(s);
+      } catch (e) {
+        if (e instanceof BudgetError) throw e;
+        fail('section wildlife', `${s.id}: ${e.message}`);
+        s.wz = null;
+      }
+    },
+    'wildlife zones (sections)',
+  );
+  list = list.filter((s) => Array.isArray(s.wz) || (drop.wildlife++, false));
+
+  for (const s of list) s.stations = pickStations(s, hsStations);
+  list.sort((a, b) => a.fid - b.fid);
+  st.kept = list.length;
+  st.km = Math.round(list.reduce((a, s) => a + s.d[s.d.length - 1], 0) / 100) / 10;
+  for (const s of list) st.fids[s.id] = s.fids;
+  log(`sections: ${st.kept} kept, ${st.km} km (dropped after terrain: DEM ${drop.dem}, top outside regions ${drop.summitRegion}, slope ${drop.slope}, wildlife lookup ${drop.wildlife})`);
+  return { sections: list, stats: st };
+}
+
 async function build() {
+  const prev = previousIndex(); // before anything is written: the region order to keep
+  log(
+    prev.file
+      ? `regions: keeping the order of ${prev.regions.length} regions from ${prev.file.startsWith('HEAD:') ? prev.file : path.relative(ROOT, prev.file)}`
+      : 'regions: no previous index, new order',
+  );
   const src = await loadSources();
   const regions = prepRegions(src.regionsGeo);
   log(`regions: ${regions.length} micro-regions`);
@@ -1626,13 +2076,10 @@ async function build() {
   // ── geometry
   const { rows, dataDate } = await readRoutes(src.gpkg);
   log(`routes: ${rows.length} features in GeoPackage (data ${dataDate})`);
-  let { tours, chainStats } = buildGeometry(rows);
-  if (ONLY) tours = tours.filter((t) => ONLY.has(t.id));
-  else if (LIMIT) {
-    const named = tours.filter((t) => t.named).slice(0, LIMIT);
-    const unnamed = tours.filter((t) => !t.named).slice(0, Math.ceil(LIMIT / 4));
-    tours = [...named, ...unnamed];
-  }
+  // A partial run (--only / --limit) still takes every stage that decides WHICH tours exist (DEM, summit spurs, start
+  // places, orientation, the unnamed-tour filters and names) on all routes: which unnamed lines are tours, what
+  // covers a section and what names it must be those of a full build. Only the steps after that are limited.
+  let { tours, unnamedRaw, chainStats } = buildGeometry(rows);
   log(
     `geometry: ${tours.filter((t) => t.named).length} SAC routes + ${tours.filter((t) => !t.named).length} unnamed candidates ≥ ${UNNAMED_MIN_LEN_M} m` +
       ` · multi-part SAC routes ${chainStats.multipart} (branches ${chainStats.branches}, far parts dropped ${chainStats.far})`,
@@ -1686,69 +2133,13 @@ async function build() {
   stats.orientation = {};
   stats.summitElReplaced = [];
   for (const t of tours) {
-    const n = t.el.length;
-    const target = Number(t.row.target_altitude) || 0;
-    const o = orientTrack({
-      el: t.el,
-      target,
-      asc: Number(t.row.ascent_altitude) || 0,
-      desc: Number(t.row.descent_altitude) || 0,
-      startEnd: t.startEnd ?? null,
-    });
-    if (o.reverse) {
-      reverseTour(t);
-      count('reversed');
-    }
+    const o = orientAndLocate(t, regions, count);
     stats.orientation[o.why] = (stats.orientation[o.why] || 0) + 1;
-    // a summit on an out-and-back spur is passed twice: the ascent reaches it the first time
-    t.si = t.lv95.findIndex((p) => p[0] === t.lv95[o.si][0] && p[1] === t.lv95[o.si][1]);
-    t.reversed = o.reverse;
-    t.targetOk = o.targetOk;
-    if (t.si !== n - 1) count('summitInsideTrack');
-    if (t.el[0] > t.el[t.si]) count('startAboveSummit');
-    t.d = t.lv95.map((p, i) => (i ? Math.hypot(p[0] - t.lv95[i - 1][0], p[1] - t.lv95[i - 1][1]) : 0));
-    for (let i = 1; i < n; i++) t.d[i] += t.d[i - 1];
-    let hint = -1;
-    t.ri = t.lat.map((la, i) => (hint = regionOf(regions, t.lon[i], la, hint)));
-    t.lo = Math.min(...t.el);
-    t.hi = Math.max(...t.el);
-    const si = t.si;
-    // summit region (fallback: nearest sample on the track with a region within 1 km)
-    let rgi = t.ri[si];
-    if (rgi < 0) {
-      for (let k = 1; k < n && rgi < 0; k++) {
-        for (const j of [si - k, si + k]) {
-          if (j >= 0 && j < n && t.ri[j] >= 0 && Math.abs(t.d[j] - t.d[si]) <= 1000) {
-            rgi = t.ri[j];
-            break;
-          }
-        }
-        if (Math.abs(t.d[Math.max(0, si - k)] - t.d[si]) > 1000 && Math.abs(t.d[Math.min(n - 1, si + k)] - t.d[si]) > 1000) break;
-      }
-      if (rgi >= 0) count('summitRegionFallback');
-    }
-    t.rgi = rgi;
   }
 
   // ── unnamed segments: keep real, non-duplicate tours inside the SLF regions
   if (WITH_UNNAMED) {
-    const grid = new Map();
-    const cellKey = (E, N) => `${Math.floor(E / 100)},${Math.floor(N / 100)}`;
-    for (const t of tours)
-      if (t.named)
-        for (const [E, N] of t.lv95) {
-          const k = cellKey(E, N);
-          if (!grid.has(k)) grid.set(k, []);
-          grid.get(k).push([E, N]);
-        }
-    const nearNamed = (E, N) => {
-      const cx = Math.floor(E / 100);
-      const cy = Math.floor(N / 100);
-      for (let dx = -1; dx <= 1; dx++)
-        for (let dy = -1; dy <= 1; dy++)
-          for (const [x, y] of grid.get(`${cx + dx},${cy + dy}`) || []) if ((x - E) ** 2 + (y - N) ** 2 < 3600) return true;
-      return false;
-    };
+    const nearNamed = nearTracks(tours.filter((t) => t.named), 60);
     const before = tours.filter((t) => !t.named).length;
     const why = { relief: 0, region: 0, overlap: 0 };
     tours = tours.filter((t) => {
@@ -1764,23 +2155,6 @@ async function build() {
     stats.counts.unnamedCandidates = before;
     stats.counts.unnamedDropped = why;
   }
-
-  // ── slope classes
-  const slopeKeys = new Set();
-  for (const t of tours) for (let i = 0; i < t.lat.length; i++) slopeTileKeys(t.lat[i], t.lon[i], slopeKeys);
-  await slope.download(slopeKeys, 'slope tiles z14');
-  log('terrain: slope classes, aspect…');
-  for (const t of tours) {
-    try {
-      terrainSlope(t);
-      terrainAspect(t);
-    } catch (e) {
-      fail('slope', `${t.id}: ${e.message}`);
-      t.bad = true;
-    }
-  }
-  if (tours.some((t) => t.bad)) throw new Error('slope stage failed for some tours (see failures) — re-run');
-  log(`  decoded tiles: DEM ${dem.decoded}, slope ${slope.decoded} (opening radius ${OPEN_RADIUS_PX} px, aspect smoothing ±${ASPECT_SMOOTH})`);
 
   // ── names for unnamed tours
   if (WITH_UNNAMED) {
@@ -1817,6 +2191,33 @@ async function build() {
     stats.counts.unnamedNoName = before - tours.length;
   }
 
+  // ── partial runs: from here on only the chosen tours (the full list still decides the sections below)
+  const allTours = tours;
+  if (ONLY) tours = tours.filter((t) => ONLY.has(t.id));
+  else if (LIMIT) {
+    const byFid = [...tours].sort((a, b) => a.fid - b.fid);
+    tours = [...byFid.filter((t) => t.named).slice(0, LIMIT), ...byFid.filter((t) => !t.named).slice(0, Math.ceil(LIMIT / 4))];
+    spatialSort(tours);
+  }
+  if (ONLY || LIMIT) log(`partial run: ${tours.length} of ${allTours.length} tours processed`);
+
+  // ── slope classes
+  const slopeKeys = new Set();
+  for (const t of tours) for (let i = 0; i < t.lat.length; i++) slopeTileKeys(t.lat[i], t.lon[i], slopeKeys);
+  await slopeOpened.download(slopeKeys, 'slope tiles z14');
+  log('terrain: slope classes, aspect…');
+  for (const t of tours) {
+    try {
+      terrainSlope(t);
+      terrainAspect(t);
+    } catch (e) {
+      fail('slope', `${t.id}: ${e.message}`);
+      t.bad = true;
+    }
+  }
+  if (tours.some((t) => t.bad)) throw new Error('slope stage failed for some tours (see failures) — re-run');
+  log(`  decoded tiles: DEM ${dem.decoded}, slope ${slope.decoded} (opening radius ${OPEN_RADIUS_PX} px, aspect smoothing ±${ASPECT_SMOOTH})`);
+
   // ── wildlife rest zones
   let wzFail = 0;
   await runPool(
@@ -1839,15 +2240,35 @@ async function build() {
   // ── stations
   for (const t of tours) t.stations = pickStations(t, hsStations);
 
+  // ── network sections (needs the final tours, all of them also in a partial run: which unnamed lines are tours,
+  // their tracks cover lines, their summits name them)
+  let sections = [];
+  let sectionFids = {};
+  stats.sections = null;
+  if (WITH_SECTIONS) {
+    const sec = await buildSections({ unnamedRaw, tours: allTours, regions, hsStations });
+    sections = sec.sections;
+    const { fids, ...rest } = sec.stats;
+    sectionFids = fids; // written to their own record (sections-fids.json), not into the report
+    stats.sections = rest;
+  }
+
   // ── assemble
   tours.sort((a, b) => a.fid - b.fid);
+  // one regions list for the tours AND the sections: every ri / regionIdx in every file indexes it. Indexes never
+  // move (regionOrder): the previous build's list as it was, then the regions new to this build.
   const usedRegions = new Set();
-  for (const t of tours) {
+  for (const t of [...tours, ...sections]) {
     for (const r of t.ri) if (r >= 0) usedRegions.add(r);
     if (t.rgi >= 0) usedRegions.add(t.rgi);
   }
-  const regionIdsSorted = [...usedRegions].map((i) => regions[i].id).sort();
-  const regionIdxMap = new Map([...usedRegions].map((i) => [i, regionIdsSorted.indexOf(regions[i].id)]));
+  const regionList = regionOrder(prev.regions, [...usedRegions].map((i) => regions[i].id));
+  const regionIdxMap = new Map([...usedRegions].map((i) => [i, regionList.indexOf(regions[i].id)]));
+  const appendedRegions = regionList.slice(prev.regions.length);
+  log(`regions list: ${regionList.length} (${prev.regions.length} kept in place${appendedRegions.length ? `, appended ${appendedRegions.join(' ')}` : ''})`);
+  // names: the current ones (bulletin, EAWS), and the previous build's for a listed region that has none any more
+  const regionNames = { ...regionNamesAll };
+  for (const id of regionList) if (!regionNames[id] && prev.regionNames[id]) regionNames[id] = prev.regionNames[id];
 
   const index = [];
   const details = [];
@@ -1917,37 +2338,104 @@ async function build() {
     t.target = target;
   }
 
+  // sections: the same fields as a tour (public entry fields only, no f / rr) + x: 1; no SAC grade, time or link
+  const sectionIndex = [];
+  const sectionDetails = [];
+  for (const s of sections) {
+    const se = summitElevation(0, false, s.el[s.si]);
+    const gain = Math.round(demGain(s.el.slice(0, s.si + 1)) / 10) * 10;
+    const elInt = s.el.map((x) => Math.round(x));
+    const riFinal = s.ri.map((r) => (r >= 0 ? regionIdxMap.get(r) : -1));
+    s.d = s.d.map((x) => Math.round(x));
+    s.el = elInt;
+    const km = Math.round(s.d[s.si] / 100) / 10;
+    const entry = {
+      id: s.id,
+      n: s.name,
+      r: '',
+      d: '',
+      lat: r5(s.lat[s.si]),
+      lon: r5(s.lon[s.si]),
+      slat: r5(s.lat[0]),
+      slon: r5(s.lon[0]),
+      el: se.el,
+      g: gain,
+      km,
+      t: '',
+      lo: Math.min(...elInt),
+      hi: Math.max(...elInt),
+      rg: s.rgi >= 0 ? regions[s.rgi].id : '',
+      mx: Math.max(...s.sc),
+      wz: s.wz.length ? 1 : 0,
+      x: 1,
+    };
+    sectionIndex.push(entry);
+    sectionDetails.push({
+      id: s.id,
+      name: s.name,
+      route: '',
+      difficulty: '',
+      time: '',
+      km,
+      gain,
+      sacUrl: '',
+      start: { lat: entry.slat, lon: entry.slon, label: 'Low end', el: elInt[0] },
+      summit: { lat: entry.lat, lon: entry.lon, label: 'Top', el: se.el },
+      lat: s.lat.map(r5),
+      lon: s.lon.map(r5),
+      el: elInt,
+      d: s.d,
+      asp: s.asp,
+      sc: s.sc,
+      nc: s.nc,
+      ri: riFinal,
+      wz: s.wz,
+      stations: s.stations,
+    });
+  }
+
   const indexFile = {
     version: 2,
     generatedAt: new Date().toISOString(),
     source:
       `swisstopo ch.swisstopo-karto.skitouren (${dataDate}); terrain: Mapzen/AWS Terrain Tiles; ` +
       'slope classes: swisstopo ch.swisstopo.hangneigung-ueber_30; regions: EAWS/SLF; wildlife rest zones: BAFU; snow stations: SLF IMIS',
-    regions: regionIdsSorted,
-    regionNames: Object.fromEntries(Object.entries(regionNamesAll).sort(([a], [b]) => a.localeCompare(b))),
+    regions: regionList,
+    regionNames: Object.fromEntries(Object.entries(regionNames).sort(([a], [b]) => a.localeCompare(b))),
     tours: index,
   };
 
   // ── write
   if ((LIMIT || ONLY) && IS_REAL_OUT) throw new Error('limited run must not write to public/data'); // see LIMITED_OUT_ERROR
   fs.mkdirSync(path.join(OUT, 'tours'), { recursive: true });
-  const keep = new Set(details.map((d) => `${d.id}.json`));
+  const allDetails = [...details, ...sectionDetails]; // tours st-*, sections sn-*: both live in tours/
+  const keep = new Set(allDetails.map((d) => `${d.id}.json`));
   let removed = 0;
   for (const f of fs.readdirSync(path.join(OUT, 'tours')))
     if (f.endsWith('.json') && !keep.has(f)) {
       fs.rmSync(path.join(OUT, 'tours', f));
       removed++;
     }
-  for (const d of details) writeAtomic(path.join(OUT, 'tours', `${d.id}.json`), JSON.stringify(d));
+  for (const d of allDetails) writeAtomic(path.join(OUT, 'tours', `${d.id}.json`), JSON.stringify(d));
   fs.mkdirSync(path.dirname(FULL_INDEX), { recursive: true });
   writeAtomic(FULL_INDEX, JSON.stringify(indexFile));
   const publicIndex = { ...indexFile, tours: indexFile.tours.map(({ f, rr, ...rest }) => rest) };
   writeAtomic(path.join(OUT, 'tours-index.json'), JSON.stringify(publicIndex));
   const simp = simplifyRegions(src.regionsGeo);
   writeAtomic(path.join(OUT, 'regions.geojson'), JSON.stringify(simp.geo));
-  log(`wrote ${details.length} detail files (${removed} stale removed), tours-index.json, regions.geojson (${simp.rings} rings, ${simp.fallbacks} unsimplified)`);
+  // map lines: every tour, then every section (contract: TourLinesFile), from the same build as the index; the
+  // section tops are the points /api/weather serves besides the tour summits
+  const linesFile = { v: 1, generatedAt: indexFile.generatedAt, lines: buildLines(allDetails), sections: sectionIndex };
+  writeAtomic(SECTION_SUMMITS, JSON.stringify(sectionSummitsFile(sectionIndex, indexFile.generatedAt)));
+  writeAtomic(path.join(OUT, 'tour-lines.json'), JSON.stringify(linesFile));
+  // which swisstopo fids make up each section (track direction): a build record of its own that validate never touches
+  writeAtomic(path.join(RECORDS, 'sections-fids.json'), JSON.stringify({ generatedAt: indexFile.generatedAt, sections: sectionFids }));
+  log(
+    `wrote ${details.length} tour + ${sectionDetails.length} section detail files (${removed} stale removed), tours-index.json, ` +
+      `tour-lines.json (${linesFile.lines.length} lines), section-summits.json, regions.geojson (${simp.rings} rings, ${simp.fallbacks} unsimplified)`,
+  );
 
-  return { tours, chainStats, hsStations, regionsGeoRaw: src.regionsGeo };
+  return { tours, sections, chainStats, hsStations, regionsGeoRaw: src.regionsGeo, prevRegions: prev.regions };
 }
 
 // ─────────────────────────── validation + report ───────────────────────────
@@ -1967,6 +2455,40 @@ const median = (a) => {
   return s[Math.floor(s.length / 2)];
 };
 
+/**
+ * Checks of one detail file against its entry, the same for tours and network sections: parallel arrays of equal
+ * length (≥ 2 samples), id / name / route / grade / time / gain / summit as in the entry, mx = max sc, the summit is
+ * a track sample and km the distance to it, the start is sample 0, integer el / d, nc ≥ sc, every ri an index into
+ * the regions list (or -1). Returns the problems found.
+ */
+function detailProblems(t, d, nRegions) {
+  const out = [];
+  const L = Array.isArray(d.lat) ? d.lat.length : -1;
+  if (L < 2) return [`${t.id}: < 2 samples`];
+  for (const k of ['lon', 'el', 'd', 'asp', 'sc', 'nc', 'ri']) if (!Array.isArray(d[k]) || d[k].length !== L) out.push(`${t.id}: array ${k} length ${d[k]?.length} ≠ ${L}`);
+  if (out.length) return out;
+  if (d.id !== t.id || d.name !== t.n || d.route !== t.r) out.push(`${t.id}: detail/index mismatch`);
+  if (d.difficulty !== t.d || d.time !== t.t || d.gain !== t.g || d.summit?.el !== t.el || d.summit?.lat !== t.lat || d.summit?.lon !== t.lon)
+    out.push(`${t.id}: detail/index mismatch (grade, time, gain or summit)`);
+  if (Math.max(...d.sc) !== t.mx) out.push(`${t.id}: mx mismatch`);
+  const si = d.lat.findIndex((la, i) => la === d.summit?.lat && d.lon[i] === d.summit?.lon);
+  if (si < 0) out.push(`${t.id}: summit is not a track sample`);
+  else if (d.km !== t.km || t.km !== Math.round(d.d[si] / 100) / 10) out.push(`${t.id}: km ≠ distance to the summit`);
+  if (d.start?.lat !== t.slat || d.start?.lon !== t.slon || d.start?.lat !== d.lat[0] || d.start?.lon !== d.lon[0]) out.push(`${t.id}: start ≠ first sample`);
+  let ints = 0;
+  let ncLow = 0;
+  let riBad = 0;
+  for (let i = 0; i < L; i++) {
+    if (!Number.isInteger(d.el[i]) || !Number.isInteger(d.d[i])) ints++;
+    if (!(d.nc[i] >= d.sc[i])) ncLow++;
+    if (!Number.isInteger(d.ri[i]) || d.ri[i] < -1 || d.ri[i] >= nRegions) riBad++;
+  }
+  if (ints) out.push(`${t.id}: ${ints} samples with non-integer el/d`);
+  if (ncLow) out.push(`${t.id}: nc < sc at ${ncLow} samples`);
+  if (riBad) out.push(`${t.id}: ${riBad} ri values outside the regions list`);
+  return out;
+}
+
 function validate(buildInfo) {
   const problems = [];
   const idxPath = FULL_INDEX;
@@ -1975,17 +2497,50 @@ function validate(buildInfo) {
   const pub = JSON.parse(fs.readFileSync(pubPath, 'utf8'));
   if (pub.tours.length !== idx.tours.length || pub.tours.some((t, i) => t.id !== idx.tours[i].id || 'f' in t || 'rr' in t))
     problems.push('public tours-index.json out of sync with the full index (or still contains f / rr)');
+  // regions list: one list for both indexes and every detail file; unused regions are fine (indexes never move, see
+  // regionOrder), but every listed region needs a name, and ids are unique
+  if (!Array.isArray(idx.regions) || idx.regions.some((r) => typeof r !== 'string' || !r)) problems.push('index: regions is not a list of region ids');
+  else {
+    if (new Set(idx.regions).size !== idx.regions.length) problems.push('index: duplicate ids in the regions list');
+    const unnamed = idx.regions.filter((r) => !idx.regionNames?.[r]);
+    if (unnamed.length) problems.push(`index: ${unnamed.length} listed regions without a name in regionNames (${unnamed.slice(0, 5).join(', ')})`);
+  }
+  if (JSON.stringify(pub.regions) !== JSON.stringify(idx.regions) || JSON.stringify(pub.regionNames) !== JSON.stringify(idx.regionNames))
+    problems.push('public tours-index.json: regions / regionNames differ from the full index');
+  const prevRegions = buildInfo?.prevRegions ?? [];
+  if (prevRegions.some((r, i) => idx.regions?.[i] !== r)) problems.push('index: the previous build\'s regions list is not kept in place (region indexes moved)');
+  const committed = IS_REAL_OUT ? committedRegions() : null;
+  const brk = committed ? prefixBreak(committed, idx.regions) : -1;
+  if (brk >= 0) problems.push(`index: the committed regions list is not kept in place (moved at index ${brk}; phones on the deployed index would read the wrong regions)`);
   const regionsPath = path.join(OUT, 'regions.geojson');
   const regionsGeo = JSON.parse(fs.readFileSync(regionsPath, 'utf8'));
   const dir = path.join(OUT, 'tours');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-  let detailBytes = 0;
-  let maxDetail = 0;
-  for (const f of files) {
-    const s = fs.statSync(path.join(dir, f)).size;
-    detailBytes += s;
-    maxDetail = Math.max(maxDetail, s);
+  const fileBytes = new Map(files.map((f) => [f.slice(0, -5), fs.statSync(path.join(dir, f)).size]));
+  const linesPath = path.join(OUT, 'tour-lines.json');
+  let linesFile = null;
+  try {
+    linesFile = JSON.parse(fs.readFileSync(linesPath, 'utf8'));
+  } catch (e) {
+    problems.push(`tour-lines.json missing or does not parse (${e.message.slice(0, 80)})`);
   }
+  const sections = Array.isArray(linesFile?.sections) ? linesFile.sections : [];
+  if (linesFile && !Array.isArray(linesFile.sections)) problems.push('tour-lines.json: no sections array');
+  // section-summits.json: exactly the [lat, lon, el] of every section entry of tour-lines.json (the weather API
+  // serves only known points, so a section missing here gets no forecast)
+  try {
+    const tops = JSON.parse(fs.readFileSync(SECTION_SUMMITS, 'utf8'));
+    const want = sectionSummitsFile(sections, linesFile?.generatedAt);
+    if (tops.v !== 1 || !Array.isArray(tops.points)) problems.push(`${path.basename(SECTION_SUMMITS)}: not { v: 1, points: [] }`);
+    else if (JSON.stringify(tops.points) !== JSON.stringify(want.points))
+      problems.push(`${path.basename(SECTION_SUMMITS)}: points do not match the ${sections.length} sections of tour-lines.json (${tops.points.length} points)`);
+    if (linesFile && tops.generatedAt !== linesFile.generatedAt) problems.push(`${path.basename(SECTION_SUMMITS)}: generatedAt ≠ tour-lines.json (not from the same run)`);
+  } catch (e) {
+    problems.push(`${path.basename(SECTION_SUMMITS)} missing or does not parse (${e.message.slice(0, 80)})`);
+  }
+  const sizeOf = (list) => list.reduce((a, t) => a + (fileBytes.get(t.id) || 0), 0);
+  const detailBytes = sizeOf(idx.tours);
+  const maxDetail = Math.max(0, ...idx.tours.map((t) => fileBytes.get(t.id) || 0));
 
   // index structure
   if (idx.version !== 2) problems.push('index.version !== 2');
@@ -2034,9 +2589,6 @@ function validate(buildInfo) {
   }
 
   // details
-  let parsed = 0;
-  let lenMismatch = 0;
-  let missing = 0;
   let samples = 0;
   let anyRegionSamples = 0;
   let outsideSamples = 0;
@@ -2044,50 +2596,101 @@ function validate(buildInfo) {
   let steepNoAspect = 0;
   let steepSamples = 0;
   const shortOfSummit = [];
+  const trackEnds = new Map(); // id → [lat0, lon0, latN, lonN]: the map line must run between them
+  const malformed = (p) => / array |< 2 samples/.test(p); // detailProblems that leave nothing else to check
+  const readDetail = (id) => {
+    const f = path.join(dir, `${id}.json`);
+    if (!fs.existsSync(f)) {
+      problems.push(`${id}: no detail file`);
+      return null;
+    }
+    try {
+      return JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      problems.push(`${id}: detail does not parse`);
+      return null;
+    }
+  };
   for (const t of idx.tours) {
     if (t.el - t.hi > 150) shortOfSummit.push(`${t.id} ${t.hi}/${t.el} m`);
-    const f = path.join(dir, `${t.id}.json`);
-    if (!fs.existsSync(f)) {
-      missing++;
-      problems.push(`${t.id}: no detail file`);
-      continue;
-    }
-    let d;
-    try {
-      d = JSON.parse(fs.readFileSync(f, 'utf8'));
-      parsed++;
-    } catch {
-      problems.push(`${t.id}: detail does not parse`);
-      continue;
-    }
+    const d = readDetail(t.id);
+    if (!d) continue;
+    const dp = detailProblems(t, d, idx.regions.length);
+    problems.push(...dp);
+    if (dp.some(malformed)) continue;
     const L = d.lat.length;
-    for (const k of ['lon', 'el', 'd', 'asp', 'sc', 'nc', 'ri'])
-      if (!Array.isArray(d[k]) || d[k].length !== L) {
-        lenMismatch++;
-        problems.push(`${t.id}: array ${k} length ${d[k]?.length} ≠ ${L}`);
-      }
-    if (d.id !== t.id || d.name !== t.n || d.route !== t.r) problems.push(`${t.id}: detail/index mismatch`);
-    if (Math.max(...d.sc) !== t.mx) problems.push(`${t.id}: mx mismatch`);
+    trackEnds.set(t.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
     if (JSON.stringify(regionRanges(d.ri, d.el)) !== JSON.stringify(t.rr)) problems.push(`${t.id}: rr does not match the track`);
-    const si = d.lat.findIndex((la, i) => la === d.summit.lat && d.lon[i] === d.summit.lon);
-    if (si < 0) problems.push(`${t.id}: summit is not a track sample`);
-    else if (d.km !== t.km || t.km !== Math.round(d.d[si] / 100) / 10) problems.push(`${t.id}: km ≠ distance to the summit`);
-    if (d.start.lat !== t.slat || d.start.lon !== t.slon || d.start.lat !== d.lat[0] || d.start.lon !== d.lon[0]) problems.push(`${t.id}: start ≠ first sample`);
     for (let i = 0; i < L; i++) {
       if (d.sc[i] >= 1) {
         steepSamples++;
         if (d.asp[i] < 0) steepNoAspect++;
       }
-      if (!Number.isInteger(d.el[i]) || !Number.isInteger(d.d[i])) problems.push(`${t.id}: non-integer el/d`);
       if (d.el[i] < 300 || d.el[i] > 4700) elSampleOut++;
-      if (d.nc[i] < d.sc[i]) problems.push(`${t.id}: nc < sc at ${i}`);
       if (d.ri[i] >= 0) anyRegionSamples++;
       else outsideSamples++;
     }
     samples += L;
-    if (L < 2) problems.push(`${t.id}: < 2 samples`);
   }
-  if (files.length !== idx.tours.length) problems.push(`detail files ${files.length} ≠ index tours ${idx.tours.length}`);
+
+  // network sections (tour-lines.json): shaped like public tour entries + x: 1, never in the index, each with a
+  // detail file that passes the same checks as a tour's
+  const SECTION_KEYS = [...KEYS.filter((k) => k !== 'f' && k !== 'rr'), 'x'];
+  const sids = new Set();
+  let sectionSamples = 0;
+  let sectionKm = 0;
+  const sectionMx = [0, 0, 0, 0, 0, 0];
+  for (const s of sections) {
+    for (const k of SECTION_KEYS) if (!(k in s)) problems.push(`${s.id}: missing key ${k}`);
+    if (Object.keys(s).length !== SECTION_KEYS.length) problems.push(`${s.id}: unexpected keys`);
+    if (s.x !== 1) problems.push(`${s.id}: x !== 1`);
+    if (!/^sn-\d+$/.test(String(s.id))) problems.push(`section id ${s.id} does not start with sn-`);
+    if (ids.has(s.id)) problems.push(`${s.id}: section listed in the tour index`);
+    if (sids.has(s.id)) problems.push(`duplicate section id ${s.id}`);
+    sids.add(s.id);
+    if (!s.n) problems.push(`${s.id}: empty name`);
+    if (s.r !== '' || s.d !== '' || s.t !== '') problems.push(`${s.id}: a section has no route text, grade or time`);
+    if (s.rg && !idx.regions.includes(s.rg)) problems.push(`${s.id}: rg ${s.rg} not in regions`);
+    sectionMx[s.mx] = (sectionMx[s.mx] || 0) + 1;
+    const d = readDetail(s.id);
+    if (!d) continue;
+    const dp = detailProblems(s, d, idx.regions.length);
+    problems.push(...dp);
+    if (dp.some(malformed)) continue;
+    const L = d.lat.length;
+    trackEnds.set(s.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
+    if (s.rg && Array.isArray(d.ri) && !d.ri.includes(idx.regions.indexOf(s.rg))) problems.push(`${s.id}: summit region ${s.rg} not crossed by the track`);
+    if (d.sacUrl !== '') problems.push(`${s.id}: section with a SAC link`);
+    sectionSamples += L;
+    sectionKm += (d.d?.[L - 1] || 0) / 1000;
+  }
+
+  // map lines: every tour and every section has exactly one line (≥ 2 points, between its track's ends), no others
+  if (linesFile) {
+    if (linesFile.v !== 1) problems.push('tour-lines.json: v !== 1');
+    if (!Array.isArray(linesFile.lines)) problems.push('tour-lines.json: no lines array');
+    const lineCount = new Map();
+    for (const row of linesFile.lines ?? []) {
+      if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== 'string' || typeof row[1] !== 'string') {
+        problems.push(`tour-lines.json: malformed line ${JSON.stringify(row)?.slice(0, 40)}`);
+        continue;
+      }
+      const [id, enc] = row;
+      lineCount.set(id, (lineCount.get(id) || 0) + 1);
+      const pts = decodePolyline(enc);
+      if (pts.length < 2) problems.push(`${id}: map line decodes to < 2 points`);
+      const e = trackEnds.get(id);
+      const off = (a, b) => Math.abs(a - b) > 1e-7;
+      if (e && pts.length >= 2 && (off(pts[0][0], e[0]) || off(pts[0][1], e[1]) || off(pts.at(-1)[0], e[2]) || off(pts.at(-1)[1], e[3])))
+        problems.push(`${id}: map line does not run between the ends of its track`);
+    }
+    const expected = new Set([...ids, ...sids]);
+    for (const id of expected) if (lineCount.get(id) !== 1) problems.push(`${id}: ${lineCount.get(id) || 0} map lines in tour-lines.json`);
+    for (const id of lineCount.keys()) if (!expected.has(id)) problems.push(`tour-lines.json: line ${id} is neither a tour nor a section`);
+  }
+  if (files.length !== idx.tours.length + sections.length)
+    problems.push(`detail files ${files.length} ≠ index tours ${idx.tours.length} + sections ${sections.length}`);
+  for (const id of fileBytes.keys()) if (!ids.has(id) && !sids.has(id)) problems.push(`tours/${id}.json is neither a tour nor a section`);
 
   // regions.geojson validity
   let badRings = 0;
@@ -2107,8 +2710,12 @@ function validate(buildInfo) {
     fullIndex: fs.statSync(idxPath).size,
     regions: fs.statSync(regionsPath).size,
     detailsTotal: detailBytes,
-    detailAvg: Math.round(detailBytes / Math.max(1, files.length)),
+    detailAvg: Math.round(detailBytes / Math.max(1, idx.tours.length)),
     detailMax: maxDetail,
+    lines: linesFile ? fs.statSync(linesPath).size : 0,
+    linesGzip: linesFile ? zlib.gzipSync(fs.readFileSync(linesPath)).length : 0,
+    sectionDetailsTotal: sizeOf(sections),
+    sectionDetailMax: Math.max(0, ...sections.map((s) => fileBytes.get(s.id) || 0)),
   };
 
   // report
@@ -2116,8 +2723,20 @@ function validate(buildInfo) {
   console.log(`tours: ${idx.tours.length} (SAC routes ${idx.tours.filter((t) => t.d).length}, without SAC difficulty ${idx.tours.filter((t) => !t.d).length})`);
   console.log(`regions referenced: ${idx.regions.length}, region names: ${Object.keys(idx.regionNames).length}`);
   console.log(
-    `sizes: tours-index.json ${fmtBytes(sizes.index)} (gzip ${fmtBytes(sizes.indexGzip)}) · full index (server) ${fmtBytes(sizes.fullIndex)} · regions.geojson ${fmtBytes(sizes.regions)} · tours/ ${files.length} files ${fmtBytes(sizes.detailsTotal)} (avg ${fmtBytes(sizes.detailAvg)}, max ${fmtBytes(sizes.detailMax)})`,
+    `sizes: tours-index.json ${fmtBytes(sizes.index)} (gzip ${fmtBytes(sizes.indexGzip)}) · full index (server) ${fmtBytes(sizes.fullIndex)} · regions.geojson ${fmtBytes(sizes.regions)} · tours/ ${idx.tours.length} tour files ${fmtBytes(sizes.detailsTotal)} (avg ${fmtBytes(sizes.detailAvg)}, max ${fmtBytes(sizes.detailMax)})`,
   );
+  console.log(
+    `network sections: ${sections.length} (${Math.round(sectionKm)} km, ${sectionSamples} samples; mx ${sectionMx.map((c, i) => `${i}:${c}`).join(' ')}) · ` +
+      `section detail files ${fmtBytes(sizes.sectionDetailsTotal)} (max ${fmtBytes(sizes.sectionDetailMax)}) · ` +
+      `tour-lines.json ${linesFile?.lines?.length ?? 0} lines ${fmtBytes(sizes.lines)} (gzip ${fmtBytes(sizes.linesGzip)})`,
+  );
+  const ss = buildInfo && stats.sections;
+  if (ss)
+    console.log(
+      `sections build: ${ss.unnamedRows} unnamed lines (${ss.multiPartRows} multi-part), ${ss.listedAsTours} listed as tours → ${ss.candidates} candidates (${ss.tiny} shorter than ${SECTION_SNAP_M} m left out) → ` +
+        `${ss.chains} chains (${ss.closedChains} closed loops) → ${ss.kept} kept; dropped ${JSON.stringify(ss.dropped)}; orientation ${JSON.stringify(ss.orientation)}; ` +
+        `counts ${JSON.stringify(ss.counts)}; fids per section: ${path.relative(ROOT, path.join(RECORDS, 'sections-fids.json'))}`,
+    );
   console.log(`fingerprint groups: ${fpGroups} (avg ${(fpGroups / idx.tours.length).toFixed(1)} per tour)`);
   console.log(`mx histogram (max slope class on track): ${mxHist.map((c, i) => `${i}:${c}`).join('  ')}`);
   console.log(`tours with a summit region: ${withRegion} (${((100 * withRegion) / idx.tours.length).toFixed(1)}%)`);
@@ -2192,9 +2811,21 @@ function validate(buildInfo) {
   console.log(`\nvalidation: ${problems.length ? `${problems.length} PROBLEMS` : 'OK'}`);
   for (const p of problems.slice(0, 30)) console.log(`  ✗ ${p}`);
   console.log('══════════════════════════════════════════════════════════════\n');
-  const report = { at: new Date().toISOString(), sizes, problems: problems.length, stats, spurs: buildInfo?.chainStats.spurs, shortOfSummit };
-  // a dev run (--out) must not replace the report of the last real build
-  writeAtomic(path.join(IS_REAL_OUT ? CACHE : OUT, 'build-report.json'), JSON.stringify(report, null, 1));
+  // A dev run (--out) must not replace the report of the last real build. --validate-only refreshes the validation
+  // part and keeps the last build's stats (it has none of its own).
+  const reportFile = path.join(RECORDS, 'build-report.json');
+  const now = new Date().toISOString();
+  let report = { at: now, validatedAt: now, sizes, problems: problems.length, stats, spurs: buildInfo?.chainStats.spurs, shortOfSummit };
+  if (!buildInfo) {
+    let last = {};
+    try {
+      last = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+    } catch {
+      // no report yet
+    }
+    report = { ...last, validatedAt: now, sizes, problems: problems.length, shortOfSummit };
+  }
+  writeAtomic(reportFile, JSON.stringify(report, null, 1));
   return problems.length === 0;
 }
 
@@ -2202,7 +2833,12 @@ function validate(buildInfo) {
 
 // Pure helpers, exported for scripts/build-tours.test.mjs. Importing this module does not run the build.
 export {
+  OpenedSlope,
+  regionOrder,
+  prefixBreak,
   chainParts,
+  chainNetwork,
+  sectionName,
   withSpur,
   startPlacesFrom,
   startLabelFrom,

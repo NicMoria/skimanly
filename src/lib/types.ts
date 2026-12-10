@@ -8,7 +8,7 @@
  *
  * LIVE (fetched at runtime through our API routes, CDN-cached):
  *   - /api/bulletin  → BulletinSummary   (SLF avalanche bulletin, compacted)
- *   - /api/weather   → WeatherForecast   (Open-Meteo, per tour summit)
+ *   - /api/weather   → WeatherForecast   (Open-Meteo, per tour summit or network-section top)
  *   - /api/snow      → SnowReport        (SLF IMIS stations, latest snow depth)
  *   - /api/guide     → streamed text     (optional Claude briefing; GET → GuideStatus)
  */
@@ -83,6 +83,11 @@ export interface TourIndexEntry {
    * crosses only on gentle terrain (absent from `f`). Only in the server-side full index.
    */
   rr?: number[];
+  /**
+   * 1 = a network section: a swisstopo ski-route line without a route description (no SAC tour, grade or time).
+   * Sections are not tours: they live in /data/tour-lines.json, never in the tour list, and open from the map.
+   */
+  x?: 1;
 }
 
 export interface TourIndexFile {
@@ -92,6 +97,19 @@ export interface TourIndexFile {
   regions: string[]; // SLF micro-region ids referenced by regionIdx, e.g. ["CH-1111", ...]
   regionNames: Record<string, string>; // "CH-1243" → "Schreckhorn" (best effort)
   tours: TourIndexEntry[];
+}
+
+/**
+ * public/data/tour-lines.json — every route as one simplified line (Douglas–Peucker ~10 m, Google encoded
+ * polyline 1e-5°), so the map can draw the whole route network and open whichever line is tapped.
+ */
+export interface TourLinesFile {
+  v: 1;
+  generatedAt: string; // ISO
+  /** [id, encoded polyline] for every tour of the index and every section below. */
+  lines: [string, string][];
+  /** Network sections (x = 1): entries shaped like tours, so a tapped section opens like a tour. */
+  sections: TourIndexEntry[];
 }
 
 /**
@@ -205,6 +223,9 @@ export interface TourRisk {
   /** cls is 'unknown' only because part of the route is not covered by today's bulletin (rule 1); the level and
    *  problems then come from the covered part and must not be shown as the route's own. */
   uncovered?: true;
+  /** cls is 'unknown' only because this is a network section whose own terrain fits today's limits: the way to and
+   *  from it isn't rated (see src/lib/section.ts). Never shown as Favourable. */
+  partial?: true;
 }
 
 /** GET /api/ratings — every tour's verdict against the live bulletin, computed server-side from the full index. */
@@ -345,8 +366,6 @@ export interface GuideRequest {
 
 // ─────────────────────────── UI contract: map component ───────────────────────────
 
-export type BaseStyle = 'winter' | 'aerial'; // winter only: no summer map
-
 export interface MapOverlays {
   slope: boolean; // swisstopo slope classes ≥30° (ch.swisstopo.hangneigung-ueber_30)
   skiRoutes: boolean; // swisstopo ski touring routes (ch.swisstopo-karto.skitouren)
@@ -369,9 +388,14 @@ export interface TourMapProps {
   tours: TourIndexEntry[];
   ratings: Record<string, RiskClass>; // tour id → class (missing = 'unknown')
   selectedId: string | null;
-  selected: { detail: TourDetail; track: TrackRisk } | null; // route to draw (null while loading / none)
+  /**
+   * Route to draw (null while loading / none). `range` = the samples you travel, [0, your turnaround], if you set one;
+   * track.samples then colour your part only, while track.risk stays the full tour's (the summit marker shows it).
+   */
+  selected: { detail: TourDetail; track: TrackRisk; range?: [number, number] } | null;
   alternatives?: MapAltRoute[]; // other routes to the selected summit (tap → onSelectTour)
-  baseStyle: BaseStyle;
+  /** Every route line (tours + network sections): the tappable "Ski touring routes" layer. null = not loaded. */
+  lines?: TourLinesFile | null;
   overlays: MapOverlays;
   terrain3d: boolean;
   regionLevels: Record<string, DangerLevel>; // SLF region id → max danger level, for the danger overlay
@@ -382,6 +406,8 @@ export interface TourMapProps {
   /** Pixels at the bottom covered by the bottom sheet; routes/fly-tos must stay visible above it. */
   bottomPadding: number;
   onSelectTour: (id: string) => void;
+  /** A tap landed on several route lines at once (shared approaches): let the user pick one. */
+  onPickRoutes?: (ids: string[]) => void;
   onMapClick?: () => void; // tap on empty map
   onViewportChange?: (bbox: [number, number, number, number], zoom: number) => void; // [west, south, east, north]
 }

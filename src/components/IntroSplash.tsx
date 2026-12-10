@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from 'react';
 import { INTRO_KEY, INTRO_TOTAL_MS } from '@/lib/intro';
 
 /*
- * The alpine start, in three seconds: stars fade as alpenglow hits the summit, a skin track zig-zags up the
+ * The alpine start, in under five seconds: stars fade as alpenglow hits the summit, a skin track zig-zags up the
  * shaded face, the summit flashes, one bold line carves down the lit face and runs on under the name.
  * Pure CSS (globals.css, `.intro*`), so it plays from the server HTML before the app has hydrated. This component
  * only lets a tap or a key skip it, remembers that it was seen, and removes it from the DOM afterwards.

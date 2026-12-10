@@ -2,13 +2,14 @@
 
 import {
   ArrowUp,
-  Bookmark,
   Clock,
   Download,
   ExternalLink,
+  Heart,
   MapPin,
   PawPrint,
   Route,
+  Scissors,
   Share,
   Sparkles,
   X,
@@ -37,6 +38,9 @@ import AspectRose from './AspectRose';
 import BulletinSection, { IGNORED_PROBLEMS, aspectMask } from './BulletinSection';
 import { SnowSection, WeatherSection } from './ConditionsSections';
 import ElevationProfile, { SLOPE_STRIP_COLORS, type ProfileBand } from './ElevationProfile';
+import RouteEditor from './RouteEditor';
+import type { CutRating } from '@/lib/trim';
+import { isSectionId } from '@/lib/section';
 import {
   DangerBadge,
   FlagLine,
@@ -92,14 +96,28 @@ export function coreProblems(region: RegionBulletin | null) {
 
 // ─────────────────────────── verdict ───────────────────────────
 
+/** Your own turnaround on this tour (travelled range [0, turn]), with its rating. */
+export interface DetailCut {
+  range: [number, number];
+  /** null while pending, or when it couldn't be rated */
+  rating: CutRating | null;
+  /** the index or bulletin is still loading */
+  pending: boolean;
+}
+
 function VerdictCard({
-  risk,
+  risk: fullRisk,
   detail,
   track,
   bands,
   detailLoading,
   bulletin,
   bulletinStale,
+  cut,
+  section,
+  editing,
+  onEditing,
+  onCut,
 }: {
   risk: TourRisk | null;
   detail: TourDetail | null;
@@ -109,23 +127,52 @@ function VerdictCard({
   bulletin: BulletinSummary | null;
   /** The bulletin could not be refreshed, is behind or has expired: never call it "today's". */
   bulletinStale: boolean;
+  cut: DetailCut | null;
+  /** a network section: only the piece itself is rated, not the way to and from it */
+  section: boolean;
+  editing: boolean;
+  onEditing: (on: boolean) => void;
+  onCut: (turn: number | null) => void;
 }) {
   const [allReasons, setAllReasons] = useState(false);
+  // With your own turnaround, the headline is your route's verdict; the full tour's stays right below.
+  const risk = cut ? cut.rating?.risk ?? null : fullRisk;
   const cls = risk?.cls ?? 'unknown';
+  const pending = !!cut?.pending;
+  const which = cut && detail
+    ? `your ${section ? 'section' : 'route'} up to ${fmtM(detail.el[cut.range[1]])}`
+    : section
+      ? 'this section'
+      : 'this route';
   // With a bulletin on screen, "unknown" means this route could not be rated (no bulletin for its regions, or
   // part of it is not covered by today's bulletin: risk.uncovered), not "no bulletin at all".
-  const title = cls === 'unknown' && bulletin ? 'No verdict' : riskLabel(cls);
-  const subtitle =
-    cls === 'unknown'
+  const title = pending ? 'Rating your route…' : cls === 'unknown' && bulletin ? 'No verdict' : riskLabel(cls);
+  const subtitle = pending
+    ? `Working out ${which} with today’s bulletin`
+    : cls === 'unknown'
       ? bulletin
-        ? risk?.uncovered
-          ? 'Today’s bulletin doesn’t cover all of this route.'
-          : 'Couldn’t rate this route. Check the official SLF bulletin before you go.'
+        ? risk?.partial
+          ? 'Only this section is rated, not the way to and from it. Plan the whole route with the official SLF bulletin.'
+          : risk?.uncovered
+          ? `Today’s bulletin doesn’t cover all of ${which}.`
+          : `Couldn’t rate ${which}. Check the official SLF bulletin before you go.`
         : 'Check the official SLF bulletin before you go'
-      : bulletinStale && bulletin
-        ? `For this route with the bulletin from ${fmtRelativeDayTime(bulletin.publicationTime)}`
-        : 'For this route with today’s bulletin';
+      : (bulletinStale && bulletin
+          ? `For ${which}${section && !cut ? ' only' : ''} with the bulletin from ${fmtRelativeDayTime(bulletin.publicationTime)}`
+          : `For ${which}${section && !cut ? ' only' : ''} with today’s bulletin`) +
+        (section ? '. The way to and from it isn’t rated.' : '');
+  const fullCls = fullRisk?.cls ?? 'unknown';
   const tint = `${riskColor(cls)}1f`;
+  // "Done" removes the focused button: give focus back to the button that opened the editor.
+  // Only after Done: closing because you opened another route leaves focus to the panel (its title).
+  const editBtn = useRef<HTMLButtonElement>(null);
+  const closedByDone = useRef(false);
+  useEffect(() => {
+    if (editing || !closedByDone.current) return;
+    closedByDone.current = false;
+    const a = document.activeElement;
+    if (!a || a === document.body) editBtn.current?.focus({ preventScroll: true });
+  }, [editing]);
   const problems = (risk?.problems ?? []).filter((p) => !IGNORED_PROBLEMS.has(p));
   return (
     <div className="mx-4 rounded-[26px] p-4" style={{ background: tint }}>
@@ -154,6 +201,26 @@ function VerdictCard({
         </div>
       ) : null}
 
+      {cut ? (
+        <div className="mt-4 space-y-2">
+          <div className="flex items-center gap-2 rounded-2xl bg-white/80 px-3 py-2">
+            <RiskMark cls={fullCls} size={22} title={fullCls === 'unknown' && bulletin ? 'No verdict' : riskLabel(fullCls)} />
+            <span className="text-[14px] text-slate-700">
+              Full {section ? 'section' : 'tour'} to the top:{' '}
+              <span className="font-semibold" style={{ color: RISK_INK[fullCls] }}>
+                {fullCls === 'unknown' && bulletin ? 'No verdict' : riskLabel(fullCls)}
+              </span>
+            </span>
+          </div>
+          <ul>
+            <FlagLine
+              severity="orange"
+              text="Slopes above where you turn can still release onto your route. Rated to just past your turnaround."
+            />
+          </ul>
+        </div>
+      ) : null}
+
       {risk && risk.reasons.length ? (
         <>
           <ul className="mt-4 space-y-2">
@@ -176,7 +243,14 @@ function VerdictCard({
 
       <div className="mt-4 rounded-2xl bg-white/90 px-3 pb-2 pt-2">
         {detail ? (
-          <ElevationProfile detail={detail} samples={track?.samples ?? null} bands={bands} />
+          <ElevationProfile
+            detail={detail}
+            samples={cut ? cut.rating?.track.samples ?? null : track?.samples ?? null}
+            bands={bands}
+            range={cut?.range ?? null}
+            editing={editing}
+            onTurn={onCut}
+          />
         ) : detailLoading ? (
           <div className="flex h-[192px] flex-col justify-end gap-2 pb-6" aria-label="Loading profile">
             <SkeletonLine className="h-24 w-full rounded-2xl" />
@@ -184,7 +258,13 @@ function VerdictCard({
         ) : (
           <p className="py-6 text-center text-[14px] text-slate-500">The route profile isn’t available.</p>
         )}
-        {detail ? (
+        {detail && editing ? (
+          <RouteEditor detail={detail} turn={cut ? cut.range[1] : null} onTurn={onCut} onDone={() => {
+            closedByDone.current = true;
+            onEditing(false);
+          }} />
+        ) : null}
+        {detail && !editing ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1 pt-1 text-[12px] text-slate-500">
             <span className="inline-flex items-center gap-1">
               <span className="inline-flex h-1.5 overflow-hidden rounded-full" aria-hidden>
@@ -200,6 +280,15 @@ function VerdictCard({
                 Elevation limits of today’s problems
               </span>
             ) : null}
+            <button
+              ref={editBtn}
+              type="button"
+              onClick={() => onEditing(true)}
+              className="-my-1 ml-auto inline-flex h-11 items-center gap-1.5 rounded-full px-2 text-[14px] font-medium text-slate-800"
+            >
+              <Scissors size={15} strokeWidth={2.3} aria-hidden />
+              {cut ? 'Edit your route' : 'Turn around earlier'}
+            </button>
           </div>
         ) : null}
       </div>
@@ -415,6 +504,8 @@ export default function TourDetailPanel({
   routes,
   ratings,
   onSelectRoute,
+  cut,
+  onCutChange,
 }: {
   info: DetailHeaderInfo | null;
   entry: TourIndexEntry | null;
@@ -454,8 +545,15 @@ export default function TourDetailPanel({
   routes: TourIndexEntry[];
   ratings: Record<string, RiskClass>;
   onSelectRoute: (id: string) => void;
+  /** Your own turnaround on this tour (null = the full tour). */
+  cut: DetailCut | null;
+  onCutChange: (turn: number | null) => void;
 }) {
   const detail = detailState.data;
+  const [editing, setEditing] = useState(false);
+  // Another tour: leave the editor.
+  useEffect(() => setEditing(false), [info?.id]);
+  const section = entry?.x === 1 || isSectionId(info?.id);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const infoId = info?.id;
   // Opening a tour removes the row/result that had focus: move focus to the title instead of <body>.
@@ -547,7 +645,11 @@ export default function TourDetailPanel({
               {info.name}{' '}
               <span className="tabular whitespace-nowrap text-[20px] font-normal tracking-normal text-slate-400">{fmtM(info.summitEl)}</span>
             </h2>
-            {info.route ? <p className="mt-1 text-[15px] text-slate-600">{info.route}</p> : null}
+            {info.route ? (
+              <p className="mt-1 text-[15px] text-slate-600">{info.route}</p>
+            ) : section ? (
+              <p className="mt-1 text-[15px] text-slate-600">Route section from swisstopo’s ski-route map</p>
+            ) : null}
             {regionName ? (
               <p className="mt-0.5 inline-flex items-center gap-1 text-[13px] text-slate-500">
                 <MapPin size={13} aria-hidden /> {regionName}
@@ -558,6 +660,7 @@ export default function TourDetailPanel({
         </div>
         <div className="no-scrollbar -mx-5 mt-3 flex gap-1.5 overflow-x-auto px-5 pb-4">
           {info.difficulty ? <Tag title="SAC ski difficulty">{info.difficulty}</Tag> : null}
+          {section ? <Tag title="No SAC description, grade or time for this line">No SAC grade</Tag> : null}
           <Tag title="Elevation gain">
             <ArrowUp size={13} strokeWidth={2.6} aria-hidden />
             {fmtM(info.gain)}
@@ -597,6 +700,11 @@ export default function TourDetailPanel({
           detailLoading={detailState.loading}
           bulletin={bulletin}
           bulletinStale={bulletinStale}
+          cut={cut}
+          section={section}
+          editing={editing && !!detail}
+          onEditing={setEditing}
+          onCut={onCutChange}
         />
       )}
       {detailState.error && !detail ? (
@@ -608,10 +716,11 @@ export default function TourDetailPanel({
       {/* Actions */}
       <div className="flex gap-2 px-4 pb-5 pt-4">
         <Action
-          icon={<Bookmark size={20} strokeWidth={2.2} className={cx(saved && 'fill-current')} aria-hidden />}
-          label={saved ? 'Saved' : 'Save'}
+          icon={<Heart size={20} strokeWidth={2.2} className={cx(saved && 'fill-rose-500 text-rose-500')} aria-hidden />}
+          label="Favorite"
           onClick={onToggleSave}
           pressed={saved}
+          title={saved ? 'Remove from favorites' : 'Add to favorites'}
         />
         <Action icon={<Share size={20} strokeWidth={2.2} aria-hidden />} label="Share" onClick={onShare} />
         {detail ? <Action icon={<Download size={20} strokeWidth={2.2} aria-hidden />} label="GPX" onClick={onGpx} /> : null}

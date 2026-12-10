@@ -8,6 +8,7 @@ import type {
   SnowReport,
   TourDetail,
   TourIndexFile,
+  TourLinesFile,
   TourRatings,
   WeatherForecast,
 } from './types';
@@ -88,6 +89,7 @@ export function peekCached<T>(key: string): T | null {
 
 export const keys = {
   index: 'index',
+  lines: 'lines',
   tour: (id: string) => `tour:${id}`,
   bulletin: (lang: string) => `bulletin:${lang}`,
   ratings: 'ratings',
@@ -99,6 +101,11 @@ export const keys = {
 
 export function loadIndex(): Promise<TourIndexFile> {
   return cached(keys.index, () => fetchJson<TourIndexFile>('/data/tours-index.json', 90_000));
+}
+
+/** All route lines (tours + network sections), ~650 KB gzipped: loaded once the map is zoomed in. */
+export function loadLines(): Promise<TourLinesFile> {
+  return cached(keys.lines, () => fetchJson<TourLinesFile>('/data/tour-lines.json', 90_000));
 }
 
 export function loadTour(id: string): Promise<TourDetail> {
@@ -311,6 +318,11 @@ export function useAsync<T>(key: string | null, loader: () => Promise<T>): Async
 
 export function useTourIndex(): AsyncState<TourIndexFile> {
   return useAsync(keys.index, loadIndex);
+}
+
+/** Route lines; `enabled` = false keeps it idle until first needed (then it stays loaded). */
+export function useTourLines(enabled: boolean): AsyncState<TourLinesFile> {
+  return useAsync(enabled ? keys.lines : null, loadLines);
 }
 
 export function useTourDetail(id: string | null): AsyncState<TourDetail> {
