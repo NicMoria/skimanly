@@ -39,7 +39,7 @@ import BulletinSection, { IGNORED_PROBLEMS, aspectMask } from './BulletinSection
 import { TourSnowSection, WeatherSection, type BuildStations } from './ConditionsSections';
 import ElevationProfile, { SLOPE_STRIP_COLORS, type ProfileBand } from './ElevationProfile';
 import RouteEditor from './RouteEditor';
-import type { CutRating } from '@/lib/trim';
+import type { CutRating, TurnSuggestion } from '@/lib/trim';
 import type { PowderEstimate } from '@/lib/powder';
 import type { TourSnow } from '@/lib/routes';
 import { isSectionId } from '@/lib/section';
@@ -48,6 +48,7 @@ import {
   FlagLine,
   LiveNoteLine,
   Quiet,
+  RISK_ICON,
   RISK_INK,
   RetryButton,
   RiskMark,
@@ -107,7 +108,73 @@ export interface DetailCut {
   pending: boolean;
 }
 
-function VerdictCard({
+/**
+ * The one-tap "turn around before the red part" to offer, or null. Only a shorter route rated by the same engine
+ * (src/lib/trim.ts suggestTurn): never for a section, never with an out-of-date bulletin or for a day the bulletin
+ * doesn't cover (a later day picked before the next one is out), never while your own turnaround is set, and only
+ * next to a full verdict of Not today or Be careful that the suggestion was made for.
+ */
+export function offeredSuggestion(opts: {
+  suggestion: TurnSuggestion | null;
+  detail: TourDetail | null;
+  fullRisk: TourRisk | null;
+  bulletin: BulletinSummary | null;
+  bulletinStale: boolean;
+  /** The bulletin speaks for the picked day (SkitourApp dayCovered). */
+  dayCovered: boolean;
+  section: boolean;
+}): TurnSuggestion | null {
+  const { suggestion: s, detail, fullRisk, bulletin, bulletinStale, dayCovered, section } = opts;
+  if (!s || !detail || !bulletin || bulletinStale || !dayCovered || section) return null;
+  if (fullRisk?.cls !== 'red' && fullRisk?.cls !== 'orange') return null;
+  const cls = s.rating.risk.cls;
+  if (cls !== 'green' && cls !== 'orange') return null;
+  // made for this track (same samples), and a real turnaround before the top
+  const n = detail.d.length;
+  if (s.rating.track.samples.length !== n || !(s.turn >= 0 && s.turn < n - 1)) return null;
+  return s;
+}
+
+/** The caveat that goes with every turnaround, shown before "Use" as well as after it. */
+export const SUGGESTION_CAVEAT = 'Slopes above can still release onto you.';
+
+/**
+ * "Turn around at 2450 m, before the red part" with that route's own verdict, the caveat about slopes above, and a
+ * button that sets it.
+ */
+function SuggestionRow({ suggestion, onUse }: { suggestion: TurnSuggestion; onUse: () => void }) {
+  const cls = suggestion.rating.risk.cls;
+  const CaveatIcon = RISK_ICON.orange;
+  const at = fmtM(suggestion.rating.top);
+  return (
+    <div className="flex items-center gap-3 rounded-2xl bg-white/90 py-1.5 pl-3 pr-1.5">
+      {/* the verdict is the text next to it: the mark is decoration (read once, not twice) */}
+      <span aria-hidden className="inline-flex shrink-0">
+        <RiskMark cls={cls} size={24} />
+      </span>
+      <div className="min-w-0 flex-1 py-1">
+        <p className="text-[14px] font-medium leading-snug text-slate-900">Turn around at {at}, before the red part</p>
+        <p className="text-[13px] font-semibold leading-snug" style={{ color: RISK_INK[cls] }}>
+          {riskLabel(cls)}
+        </p>
+        <p className="mt-0.5 flex gap-1.5 text-[12px] leading-snug text-slate-600">
+          <CaveatIcon size={13} strokeWidth={2.4} aria-hidden className="mt-[2px] shrink-0" style={{ color: riskColor('orange') }} />
+          {SUGGESTION_CAVEAT}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onUse}
+        aria-label={`Use: turn around at ${at}`}
+        className="h-11 shrink-0 rounded-full bg-slate-900 px-5 text-[15px] font-semibold text-white active:bg-slate-800"
+      >
+        Use
+      </button>
+    </div>
+  );
+}
+
+export function VerdictCard({
   risk: fullRisk,
   detail,
   track,
@@ -120,6 +187,8 @@ function VerdictCard({
   editing,
   onEditing,
   onCut,
+  suggestion = null,
+  dayCovered = false,
 }: {
   risk: TourRisk | null;
   detail: TourDetail | null;
@@ -135,8 +204,13 @@ function VerdictCard({
   editing: boolean;
   onEditing: (on: boolean) => void;
   onCut: (turn: number | null) => void;
+  /** One-tap "turn around before the red part" for the full route (null = none). */
+  suggestion?: TurnSuggestion | null;
+  /** The bulletin speaks for the picked day (SkitourApp dayCovered); without it no suggestion is offered. */
+  dayCovered?: boolean;
 }) {
   const [allReasons, setAllReasons] = useState(false);
+  const offered = offeredSuggestion({ suggestion, detail, fullRisk, bulletin, bulletinStale, dayCovered, section });
   // With your own turnaround, the headline is your route's verdict; the full tour's stays right below.
   const risk = cut ? cut.rating?.risk ?? null : fullRisk;
   const cls = risk?.cls ?? 'unknown';
@@ -165,16 +239,17 @@ function VerdictCard({
         (section ? '. The way to and from it isn’t rated.' : '');
   const fullCls = fullRisk?.cls ?? 'unknown';
   const tint = `${riskColor(cls)}1f`;
-  // "Done" removes the focused button: give focus back to the button that opened the editor.
-  // Only after Done: closing because you opened another route leaves focus to the panel (its title).
+  // "Done" and "Use" remove the focused button: give focus to the button that opens the editor.
+  // Only after those: closing because you opened another route leaves focus to the panel (its title).
   const editBtn = useRef<HTMLButtonElement>(null);
-  const closedByDone = useRef(false);
+  const refocus = useRef(false);
+  const hasCut = !!cut;
   useEffect(() => {
-    if (editing || !closedByDone.current) return;
-    closedByDone.current = false;
+    if (editing || !refocus.current) return;
+    refocus.current = false;
     const a = document.activeElement;
     if (!a || a === document.body) editBtn.current?.focus({ preventScroll: true });
-  }, [editing]);
+  }, [editing, hasCut]);
   const problems = (risk?.problems ?? []).filter((p) => !IGNORED_PROBLEMS.has(p));
   return (
     <div className="mx-4 rounded-[26px] p-4" style={{ background: tint }}>
@@ -261,10 +336,16 @@ function VerdictCard({
           <p className="py-6 text-center text-[14px] text-slate-500">The route profile isn’t available.</p>
         )}
         {detail && editing ? (
-          <RouteEditor detail={detail} turn={cut ? cut.range[1] : null} onTurn={onCut} onDone={() => {
-            closedByDone.current = true;
-            onEditing(false);
-          }} />
+          <RouteEditor
+            detail={detail}
+            turn={cut ? cut.range[1] : null}
+            suggested={offered?.turn ?? null}
+            onTurn={onCut}
+            onDone={() => {
+              refocus.current = true;
+              onEditing(false);
+            }}
+          />
         ) : null}
         {detail && !editing ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1 pt-1 text-[12px] text-slate-500">
@@ -282,18 +363,33 @@ function VerdictCard({
                 Elevation limits of today’s problems
               </span>
             ) : null}
-            <button
-              ref={editBtn}
-              type="button"
-              onClick={() => onEditing(true)}
-              className="-my-1 ml-auto inline-flex h-11 items-center gap-1.5 rounded-full px-2 text-[14px] font-medium text-slate-800"
-            >
-              <Scissors size={15} strokeWidth={2.3} aria-hidden />
-              {cut ? 'Edit your route' : 'Turn around earlier'}
-            </button>
           </div>
         ) : null}
       </div>
+
+      {detail && !editing ? (
+        <div className="mt-3 space-y-2">
+          {/* Only with no turnaround of your own and nothing pending: the headline above stays the full tour's. */}
+          {offered && !cut ? (
+            <SuggestionRow
+              suggestion={offered}
+              onUse={() => {
+                refocus.current = true;
+                onCut(offered.turn);
+              }}
+            />
+          ) : null}
+          <button
+            ref={editBtn}
+            type="button"
+            onClick={() => onEditing(true)}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-white/90 px-4 text-[15px] font-semibold text-slate-900 ring-1 ring-slate-900/10 active:bg-white"
+          >
+            <Scissors size={17} strokeWidth={2.3} aria-hidden />
+            {cut ? 'Edit your route' : 'Turn around before the top'}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -510,6 +606,8 @@ export default function TourDetailPanel({
   onSelectRoute,
   cut,
   onCutChange,
+  suggestion = null,
+  dayCovered = false,
 }: {
   info: DetailHeaderInfo | null;
   entry: TourIndexEntry | null;
@@ -557,6 +655,10 @@ export default function TourDetailPanel({
   /** Your own turnaround on this tour (null = the full tour). */
   cut: DetailCut | null;
   onCutChange: (turn: number | null) => void;
+  /** One-tap "turn around before the red part" (src/lib/trim.ts suggestTurn), for the full route; null = none. */
+  suggestion?: TurnSuggestion | null;
+  /** The bulletin speaks for the picked day (SkitourApp dayCovered); without it no suggestion is offered. */
+  dayCovered?: boolean;
 }) {
   const detail = detailState.data;
   const [editing, setEditing] = useState(false);
@@ -722,6 +824,8 @@ export default function TourDetailPanel({
           editing={editing && !!detail}
           onEditing={setEditing}
           onCut={onCutChange}
+          suggestion={suggestion}
+          dayCovered={dayCovered}
         />
       )}
       {detailState.error && !detail ? (

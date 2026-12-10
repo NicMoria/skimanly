@@ -111,12 +111,101 @@ describe('GET /api/snow caching', () => {
     await GET();
 
     up.measOk = false;
-    at(NOW + 5 * 60_000);
+    at(NOW + 11 * 60_000); // past the measurements' own 10 min
     const res = await GET();
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe(SHORT);
     expect((await res.json()).stations).toHaveLength(1);
     expect(up.calls.meas).toBe(2);
+  });
+
+  it('while daily snow is down only it is retried each minute, not the 3.3 MB measurements', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    at(NOW);
+    const up = upstream();
+    up.dailyOk = false;
+    const { GET } = await freshRoute();
+    for (let s = 0; s < 10 * 60; s += 10) {
+      at(NOW + s * 1000);
+      const res = await GET();
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe(SHORT);
+    }
+    expect(up.calls.meas).toBe(1); // once per 10 min, as with daily snow up
+    expect(up.calls.daily).toBeGreaterThanOrEqual(9); // retried about every minute
+    // back up: the next retry gives a full report, from the same measurements
+    up.dailyOk = true;
+    at(NOW + 10 * 60_000 - 1000 + 61_000);
+    const res = await GET();
+    expect(res.headers.get('Cache-Control')).toBe(LIVE);
+    expect(up.calls.meas).toBe(2); // the measurements were 10 min old by then
+  });
+
+  it('after a failed load the last report without daily snow is served, retrying at most once a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    at(NOW);
+    const up = upstream();
+    up.dailyOk = false;
+    const { GET } = await freshRoute();
+    await GET();
+    up.measOk = false; // the measurements break too, once their own 10 min are up
+    const t0 = NOW + 11 * 60_000;
+    const before = { ...up.calls };
+    for (let s = 0; s < 10 * 60; s += 10) {
+      at(t0 + s * 1000);
+      const res = await GET();
+      expect(res.status).toBe(200);
+      expect((await res.json()).stations).toHaveLength(1);
+    }
+    // 60 requests in 10 min: about one try a minute, not one per request
+    expect(up.calls.meas - before.meas).toBeLessThanOrEqual(11);
+    expect(up.calls.daily - before.daily).toBeLessThanOrEqual(11);
+  });
+
+  it('after a failed load a stale full report is served, retrying at most once a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    at(NOW);
+    const up = upstream();
+    const { GET } = await freshRoute();
+    expect((await (await GET()).json()).dailyDates).toHaveLength(7);
+    up.measOk = false;
+    const t0 = NOW + 11 * 60_000;
+    for (let s = 0; s < 10 * 60; s += 10) {
+      at(t0 + s * 1000);
+      const res = await GET();
+      expect(res.status).toBe(200);
+      expect((await res.json()).dailyDates).toHaveLength(7);
+    }
+    expect(up.calls.meas).toBeLessThanOrEqual(1 + 11);
+    // back up: picked up within a minute
+    up.measOk = true;
+    at(t0 + 10 * 60_000 + 61_000);
+    await GET();
+    const calls = up.calls.meas;
+    at(t0 + 10 * 60_000 + 62_000);
+    await GET();
+    expect(up.calls.meas).toBe(calls); // fresh again: memoized
+  });
+
+  it('fetchedAt is when the measurements were fetched, not when the report was rebuilt from them', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    at(NOW);
+    const up = upstream();
+    up.dailyOk = false;
+    const { GET } = await freshRoute();
+    expect((await (await GET()).json()).fetchedAt).toBe(new Date(NOW).toISOString());
+    up.dailyOk = true;
+    at(NOW + 9 * 60_000 + 30_000); // daily snow back: a full report from the measurements of 09:00
+    const body = await (await GET()).json();
+    expect(body.dailyDates).toHaveLength(7);
+    expect(up.calls.meas).toBe(1);
+    expect(body.fetchedAt).toBe(new Date(NOW).toISOString());
   });
 
   it('answers 502 when everything fails on a cold instance', async () => {

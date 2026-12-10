@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
-import { INTRO_KEY, INTRO_TOTAL_MS } from '@/lib/intro';
+import { INTRO_TOTAL_MS } from '@/lib/intro';
 
 /*
  * The alpine start, in under five seconds: stars fade as alpenglow hits the summit, a skin track zig-zags up the
  * shaded face, the summit flashes, one bold line carves down the lit face and runs on under the name.
  * Pure CSS (globals.css, `.intro*`), so it plays from the server HTML before the app has hydrated. This component
- * only lets a tap or a key skip it, remembers that it was seen, and removes it from the DOM afterwards.
+ * only lets a tap or a key skip it and removes it from the DOM afterwards. It plays on every load.
  * The map loads underneath the whole time.
  */
 
@@ -30,15 +30,10 @@ export default function IntroSplash() {
   const id = (name: string) => `intro-${name}-${uid}`;
 
   useEffect(() => {
-    // The head script marks returning visitors (and reduced motion) before first paint; CSS already hides it.
-    if (document.documentElement.classList.contains('intro-seen')) {
+    // The head script marks reduced motion before first paint; CSS already hides it.
+    if (document.documentElement.classList.contains('intro-off')) {
       setState('gone');
       return;
-    }
-    try {
-      localStorage.setItem(INTRO_KEY, '1');
-    } catch {
-      /* private mode: it simply plays again next time */
     }
     const done = window.setTimeout(() => setState('gone'), INTRO_TOTAL_MS);
     const onKey = (e: KeyboardEvent) => {

@@ -1,6 +1,7 @@
 'use client';
 
 import type { MapOverlays } from '@/lib/types';
+import { SNOW_DEPTH_COLORS } from './map/colors';
 import Modal from './Modal';
 import { cx } from './ui';
 
@@ -56,11 +57,13 @@ const OVERLAYS: { id: keyof MapOverlays; label: string; hint: string; swatch: Re
   },
   {
     id: 'snow',
-    label: 'Snow stations',
-    hint: 'SLF measuring stations with current snow depth',
+    label: 'Snow depth',
+    hint: 'Measured at SLF stations, with new snow in 24 h',
     swatch: (
-      <span className="flex h-full w-full items-center justify-center bg-sky-50" aria-hidden>
-        <span className="h-3 w-3 rounded-full bg-sky-400 ring-2 ring-white" />
+      <span className="flex h-full w-full" aria-hidden>
+        {SNOW_DEPTH_COLORS.map((c) => (
+          <span key={c} className="flex-1" style={{ background: c }} />
+        ))}
       </span>
     ),
   },
@@ -116,7 +119,8 @@ export default function LayersSheet({
         })}
       </ul>
       <p className="mt-3 px-1 text-[12px] leading-relaxed text-slate-500">
-        Maps © swisstopo. Danger levels © SLF/WSL (CC BY 4.0). Your choices are remembered on this device.
+        Maps © swisstopo. Danger levels © SLF/WSL (CC BY 4.0). Snow data © SLF (CC BY 4.0). Your choices are
+        remembered on this device.
       </p>
     </Modal>
   );

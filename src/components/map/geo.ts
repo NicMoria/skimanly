@@ -3,7 +3,6 @@ import type {
   DangerLevel,
   MapAltRoute,
   RiskClass,
-  SnowStation,
   TourDetail,
   TourIndexEntry,
   TourLinesFile,
@@ -128,29 +127,7 @@ export function trackLine(detail: TourDetail): FC {
   };
 }
 
-export function snowToGeoJSON(stations: SnowStation[]): FC {
-  return {
-    type: 'FeatureCollection',
-    features: stations
-      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon))
-      .map((s) => {
-        const hs = typeof s.hs === 'number' && Number.isFinite(s.hs) ? Math.max(0, Math.round(s.hs)) : null;
-        const hs24 = typeof s.hs24 === 'number' && Number.isFinite(s.hs24) ? Math.round(s.hs24) : null;
-        return {
-          type: 'Feature' as const,
-          geometry: { type: 'Point' as const, coordinates: [s.lon, s.lat] },
-          properties: {
-            code: s.code,
-            name: s.label,
-            hs,
-            hs24,
-            label: hs === null ? '' : `${hs} cm`,
-            fresh: hs !== null && hs24 !== null && hs24 > 0 ? `  +${hs24}` : '',
-          },
-        };
-      }),
-  };
-}
+// Snow stations: snow-layer.ts (snowToGeoJSON).
 
 // ─────────────── risk-coloured route ───────────────
 

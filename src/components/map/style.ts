@@ -5,9 +5,20 @@ import type {
   StyleSpecification,
 } from '@maplibre/maplibre-gl-style-spec';
 import type { MapOverlays } from '@/lib/types';
-import { HALO, INK, INK_SOFT, MAP_BACKGROUND, RISK_COLORS, ROUTE_BLUE, SKY, SNOW_COLORS } from './colors';
+import {
+  HALO,
+  INK,
+  INK_SOFT,
+  MAP_BACKGROUND,
+  RISK_COLORS,
+  ROUTE_BLUE,
+  SKY,
+  SNOW_NO_DATA,
+  SNOW_OUTLINE,
+} from './colors';
 import { DONUT_PREFIX } from './images';
 import { EMPTY_FC, HIDDEN_RAMP } from './geo';
+import { snowClassColor } from './snow-layer';
 
 /** The whole map style, built inline once. Props only ever toggle visibility / paint / data. */
 
@@ -18,7 +29,7 @@ const GLYPHS = 'https://vectortiles.geo.admin.ch/fonts/{fontstack}/{range}.pbf';
 const SWISSTOPO_ATTR = '<a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">© swisstopo</a>';
 const TERRAIN_ATTR =
   'Terrain: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen / AWS Open Data</a>';
-export const SLF_ATTR = '<a href="https://www.slf.ch" target="_blank" rel="noopener">Avalanche data © SLF</a>';
+export const SLF_ATTR = '<a href="https://www.slf.ch" target="_blank" rel="noopener">Avalanche and snow data © SLF</a>';
 
 /**
  * swisstopo's 3857 tile grid (measured): tiles outside roughly [4.0, 44.35, 13.5, 48.75] answer 400,
@@ -36,14 +47,16 @@ export const OVERLAY_LAYERS: Record<keyof MapOverlays, string[]> = {
   skiRoutes: ['net-casing', 'net-line', 'net-hit'],
   wildlife: ['ov-wildlife'],
   danger: ['danger-fill', 'danger-line'],
-  snow: ['snow-circle', 'snow-label'],
+  snow: ['snow-hit', 'snow-circle', 'snow-sel', 'snow-label'],
 };
 
 export const L = {
   hillshade: 'hillshade',
   dangerFill: 'danger-fill',
   dangerLine: 'danger-line',
+  snowHit: 'snow-hit',
   snowCircle: 'snow-circle',
+  snowSel: 'snow-sel',
   snowLabel: 'snow-label',
   netCasing: 'net-casing',
   netLine: 'net-line',
@@ -86,6 +99,9 @@ export const S = {
 
 /** Layers a tap can hit, in priority order. */
 export const TAP_LAYERS = [L.selPoint, L.tourPoint, L.altHit, L.netHit, L.cluster] as const;
+
+/** Filter of the ring around the snow station whose card is open ('' = none: station codes are never empty). */
+export const snowSelFilter = (code: string | null): ExpressionSpecification => ['==', ['get', 'code'], code ?? ''];
 
 /** Route lines appear from this zoom (below it they would be a solid blue mesh). */
 export const NET_MIN_ZOOM = 10;
@@ -151,14 +167,10 @@ const summitLabel = (scale = 1): ExpressionSpecification => [
   { 'text-font': ['literal', [FONT_REGULAR]], 'font-scale': 0.84 * scale, 'text-color': INK_SOFT },
 ];
 
-const hasHs: ExpressionSpecification = ['==', ['typeof', ['get', 'hs']], 'number'];
-const hsValue: ExpressionSpecification = ['coalesce', ['get', 'hs'], 0];
-const hsRadius = (k: number): ExpressionSpecification => [
-  'case',
-  hasHs,
-  ['*', k, ['interpolate', ['linear'], hsValue, 0, 3, 50, 4.5, 150, 7, 300, 10]],
-  2.5 * k,
-];
+/** A snow station with a current depth (cls ≥ 0); grey stations (cls −1) have no numbers. */
+const snowCurrent: ExpressionSpecification = ['>=', ['get', 'cls'], 0];
+/** A current station measured on a slope (snow-layer.ts `slope`): a ring in its class colour, not a filled disc. */
+const snowSlopeRing: ExpressionSpecification = ['all', snowCurrent, ['==', ['get', 'slope'], 1]];
 
 // ─────────────── style ───────────────
 
@@ -281,33 +293,76 @@ export function buildStyle(overlays: MapOverlays): StyleSpecification {
       },
     },
 
-    // snow stations (dots)
+    // snow depth: SLF stations only, one disc each, coloured by depth class (nothing drawn between stations)
+    {
+      // invisible 44 px tap target (queried on tap; opacity 0 is still hit-testable)
+      id: L.snowHit,
+      type: 'circle',
+      source: S.snow,
+      layout: { visibility: vis(overlays.snow) },
+      // viewport scale: still 44 px on screen when the 3D view is pitched
+      paint: {
+        'circle-radius': 22,
+        'circle-color': '#000000',
+        'circle-opacity': 0,
+        'circle-stroke-width': 0,
+        'circle-pitch-scale': 'viewport',
+      },
+    },
     {
       id: L.snowCircle,
       type: 'circle',
       source: S.snow,
-      layout: { visibility: vis(overlays.snow) },
+      layout: { visibility: vis(overlays.snow), 'circle-sort-key': ['get', 'cls'] },
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, hsRadius(0.85), 12, hsRadius(1.35)],
+        'circle-radius': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          6,
+          ['case', snowCurrent, 4.5, 3],
+          9,
+          ['case', snowCurrent, 6, 4],
+          13,
+          ['case', snowCurrent, 8.5, 5.5],
+        ],
         'circle-color': [
           'case',
-          hasHs,
-          [
-            'interpolate',
-            ['linear'],
-            ['coalesce', ['get', 'hs24'], 0],
-            0,
-            SNOW_COLORS.base,
-            2,
-            SNOW_COLORS.fresh,
-            25,
-            SNOW_COLORS.lots,
-          ],
-          SNOW_COLORS.none,
+          snowSlopeRing,
+          '#ffffff',
+          snowClassColor(SNOW_NO_DATA.fill) as ExpressionSpecification,
         ],
-        'circle-opacity': 0.9,
-        'circle-stroke-color': '#ffffff',
-        'circle-stroke-width': 1.5,
+        'circle-stroke-color': [
+          'case',
+          snowSlopeRing,
+          snowClassColor(SNOW_NO_DATA.stroke) as ExpressionSpecification,
+          snowCurrent,
+          SNOW_OUTLINE,
+          SNOW_NO_DATA.stroke,
+        ],
+        'circle-stroke-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          6,
+          ['case', snowSlopeRing, 2, 1],
+          12,
+          ['case', snowSlopeRing, 3, 1.4],
+        ],
+      },
+    },
+    {
+      // ring around the station whose card is open
+      id: L.snowSel,
+      type: 'circle',
+      source: S.snow,
+      filter: snowSelFilter(null),
+      layout: { visibility: vis(overlays.snow) },
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 8.5, 9, 10.5, 13, 13.5],
+        'circle-color': 'rgba(0,0,0,0)',
+        'circle-stroke-color': INK,
+        'circle-stroke-width': 2.5,
       },
     },
 
@@ -347,6 +402,32 @@ export function buildStyle(overlays: MapOverlays): StyleSpecification {
       layout: { visibility: vis(overlays.skiRoutes), 'line-cap': 'round', 'line-join': 'round' },
       // opacity 0: MapLibre skips drawing it, while taps still find it (queryRenderedFeatures)
       paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': 22 },
+    },
+
+    // snow depth labels: "52 +23" (depth, new snow in 24 h). Above the network lines, below the alternatives, the
+    // open route and the tours, so they never hide a route's colours. Colliding labels drop out; the discs stay.
+    {
+      id: L.snowLabel,
+      type: 'symbol',
+      source: S.snow,
+      filter: snowCurrent,
+      layout: {
+        visibility: vis(overlays.snow),
+        'text-field': ['format', ['get', 'label'], {}, ['get', 'fresh'], { 'font-scale': 0.92 }],
+        'text-font': [FONT_BOLD],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 7, 11, 12, 12.5],
+        'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
+        'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 7, 0.55, 12, 0.8],
+        'text-justify': 'auto',
+        'text-padding': 1,
+        'symbol-sort-key': ['get', 'sk'],
+      },
+      paint: {
+        'text-color': INK,
+        'text-halo-color': HALO,
+        'text-halo-width': 1.6,
+        'text-halo-blur': 0.3,
+      },
     },
 
     // other routes to the selected summit: thin dashed lines in their verdict colour, tap to switch
@@ -557,26 +638,6 @@ export function buildStyle(overlays: MapOverlays): StyleSpecification {
     },
 
     // labels (top of the stack = placed first)
-    {
-      id: L.snowLabel,
-      type: 'symbol',
-      source: S.snow,
-      minzoom: 9,
-      layout: {
-        visibility: vis(overlays.snow),
-        'text-field': ['format', ['get', 'label'], {}, ['get', 'fresh'], { 'text-color': SNOW_COLORS.lots }],
-        'text-font': [FONT_BOLD],
-        'text-size': 11,
-        'text-anchor': 'top',
-        'text-offset': [0, 0.75],
-        'text-padding': 2,
-      },
-      paint: {
-        'text-color': '#0c4a6e',
-        'text-halo-color': HALO,
-        'text-halo-width': 1.4,
-      },
-    },
     {
       id: L.tourLabel,
       type: 'symbol',

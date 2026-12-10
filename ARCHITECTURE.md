@@ -85,6 +85,25 @@ This is a decision aid, never a guarantee: the UI always shows the disclaimer an
 ## Map (MapLibre GL v5)
 Base: swisstopo winter national map `ch.swisstopo.pixelkarte-farbe-winter` (jpeg). Winter only: no summer or aerial map.
 Overlays (png): `ch.swisstopo.hangneigung-ueber_30`, `ch.bafu.wrz-wildruhezonen_portal`.
+Snow depth overlay ("Snow depth" in the Map sheet; `map/snow-layer.ts`, `map/SnowMapPanel.tsx`): the `/api/snow`
+stations only, one disc each coloured by depth class (0, 1–24, 25–49, 50–99, 100–149, 150–199, 200+ cm, light blue →
+violet, `SNOW_DEPTH_COLORS`) and labelled with the depth plus, from 1 cm, the 24 h new snow ("52 +23": the higher of
+`hs24` and the last `hn`, `hn` only while `dailySnowCurrent`). While SLF's daily data is current this is the station
+flags' figure; when it is out of date or didn't load, "+N" is the measured change only (the station flags and the
+tour page still count the last `hn`), the legend says so ("…is out of date" / "…didn't load: +N is the measured change
+only") and the card adds "Measured change only" plus SLF's last daily value with its date ("SLF model, 24 h to 07:00
+Tue 8 Dec: +23 cm"). Slope stations (`SNOW_SLOPE`, less representative) are rings in their class colour, not filled
+discs, with a legend row. Nothing is interpolated
+between stations; there is no keyless snow-depth tile service (none at swisstopo, no API for SLF's maps, no scraping),
+so the legend links SLF's snow maps. A measurement older than `STATION_MAX_AGE_H` (or without a time) is a small grey
+disc without numbers. Colliding labels drop out (most new snow placed first), discs never do; they sit under the route
+lines, the open route and the tours, which also win a tap over a station's invisible 44 px hit disc. A tap opens a
+card (name, elevation, depth, 24 h new snow, "SLF, 25 min ago", "Measured on a slope, less representative" for
+`SNOW_SLOPE`); Escape (unless a menu, the search or a modal is in front) or a tap elsewhere closes it. The collapsible
+legend ("SLF stations, 25 min ago", link "SLF snow map") sits top left under the search bar, clear of the map buttons
+and above the sheet; its body scrolls when the space is short. It folds to its title while a station card is open and
+whenever a tour opens (so it doesn't cover the framed route); tapping the title opens it. Attribution: "Avalanche and
+snow data © SLF".
 Route lines: our own vector layer from `public/data/tour-lines.json` (`TourLinesFile`: every index tour plus every
 network section as a ~10 m Douglas–Peucker, Google-encoded polyline), drawn swisstopo-blue from zoom 10 with a
 finger-wide transparent hit layer. It replaces the `ch.swisstopo-karto.skitouren` raster, which could not be tapped.
@@ -114,6 +133,24 @@ Favourable. The detail view shows your route's verdict, the full tour's verdict 
 slopes above can still release; the list, map markers and the summit marker always keep the full tour's verdict.
 Favourites (`skitour.favorites.v2`, `{id, b?}[]`, carried over once from the old `skitour.saved.v1` id list) keep
 your turnaround; GPX exports your part, its end labelled "Turn around (… m)" with your part's ascent.
+In the verdict card a full-width "Turn around before the top" button (scissors; "Edit your route" once set) opens
+the editor: a slider plus a draggable handle on the profile. **One-tap suggestion** (`suggestTurn`, pure): when the
+full route rates Not today or Be careful and has red samples, the highest turnaround below the first red sample
+whose own `rateCut` rating is Favourable or Be careful (never red, never no verdict), with no red sample anywhere
+in its padded rated range (full route or the cut's own rating), and never at the foot of the red part: the
+turnaround and its padding at least 50 m lower than the first red sample (`SUGGEST_MIN_DROP_M`), with no ground on
+or within ≈75 m of the track (`sc`/`nc`) as steep as the gentlest red sample (the engine ignores ground beside the
+track at level 2). Search: the last sample at least 100 m before the
+first red sample, then 50 m further back per try; gives up below 200 m of climb (from the lowest point before the
+turnaround), under 300 m, or more than 2 km before the red part. Never for sections (`sn-*`). The card offers it
+("Turn around at 2450 m, before the red part", its verdict, "Slopes above can still release onto you.", "Use") only
+with no cut of your own, not while editing or rating, never with an out-of-date bulletin or for a day the bulletin
+doesn't cover (`dayCovered`: a later day picked before the next bulletin is out), and only next to a full verdict
+of Not today or Be careful; the editor has a "Before the red part" quick pick (like "Full tour", `aria-disabled`
+rather than `disabled` once there, so keyboard focus stays). "Use" sets the cut exactly as the editor does
+(`cutFromTurn`), so favourites, map and GPX behave the same, and the full tour's verdict stays shown below with the
+note about slopes above. Memoised on (detail, regions, bulletin, section, day covered) in `SkitourApp`; `suggestTurn`
+rates the full track itself (`rateTrack`).
 Tile URL: `https://wmts.geo.admin.ch/1.0.0/{layer}/default/current/3857/{z}/{x}/{y}.{fmt}` (CORS ok, no key, attribution "© swisstopo").
 3D terrain: raster-dem `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`, encoding `terrarium`, maxzoom 15 (attribution "Terrain: Mapzen / AWS Open Data").
 
@@ -128,7 +165,10 @@ Live snow data never changes a verdict. It is shown next to it, in sky and slate
   SLF returns; a date SLF skipped is null). SLF reports under 2 cm as 0; null is "no value" and is never read as 0.
   The daily snow is optional: if it fails the report has no `dailyDates` / `hn` and still loads, but is kept only
   60 s (server memo, and `CACHE_SHORT` at the CDN instead of `CACHE_LIVE`) so the daily fetch is soon retried; it
-  never gives way to an older full report (the report memo is emptied).
+  never gives way to an older full report (only the newest report is kept as the fallback). The ≈3.3 MB
+  measurements have their own 10 min memo, so these retries fetch only the daily snow; `fetchedAt` is when they were
+  fetched. When a load fails the newest report (≤ 6 h old) is served and nothing is retried for 60 s
+  (`RETRY_AFTER_FAILURE_MS`), so a broken or hanging upstream isn't hit, or waited for, on every request.
 - **`WeatherForecast.past`** (`src/lib/server/weather.ts`, Open-Meteo `past_days=3`): the 72 model hours before today
   00:00 (Europe/Zurich) at the same point and elevation (temperature, gusts, freezing level, snowfall, precipitation,
   sunshine). `days[0]` and `hourly` still start today; `hourly` gains `precip` and `sun`, each only when it has values

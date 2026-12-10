@@ -6,6 +6,15 @@ import { fmtKm, fmtM } from '@/lib/format';
 import { clampTurn, minTurnIndex } from '@/lib/trim';
 
 /**
+ * A quick pick that is "off" while you are already there. Not `disabled`: pressing it with the keyboard makes it so
+ * at once, and a disabled button drops the focus (to <body>), losing your place in the editor. aria-disabled keeps
+ * it focusable; the click does nothing then.
+ */
+export function quickPick(here: boolean, pick: () => void): { 'aria-disabled'?: true; onClick: () => void } {
+  return here ? { 'aria-disabled': true, onClick: () => {} } : { onClick: pick };
+}
+
+/**
  * Where you turn around: a slider under the profile (which has a draggable handle for the same point). The slider
  * is the precise, keyboard- and screen-reader-friendly way. Your route always starts at the tour's start: the
  * part below a later start is still travelled (up or down), so it is never left out of the rating.
@@ -13,12 +22,15 @@ import { clampTurn, minTurnIndex } from '@/lib/trim';
 export default function RouteEditor({
   detail,
   turn,
+  suggested = null,
   onTurn,
   onDone,
 }: {
   detail: TourDetail;
   /** sample index where you turn, null = the top */
   turn: number | null;
+  /** turnaround just before the red part (src/lib/trim.ts suggestTurn), null = none: a quick pick */
+  suggested?: number | null;
   onTurn: (turn: number | null) => void;
   onDone: () => void;
 }) {
@@ -60,12 +72,21 @@ export default function RouteEditor({
           data-sheet-nodrag=""
         />
       </label>
+      {suggested != null && suggested >= min && suggested < n - 1 ? (
+        <button
+          type="button"
+          {...quickPick(turn === suggested, () => onTurn(suggested))}
+          aria-label={`Before the red part: turn around at ${fmtM(detail.el[suggested])}`}
+          className="mt-1 inline-flex h-11 items-center rounded-full px-4 text-[15px] font-medium text-slate-800 ring-1 ring-inset ring-slate-900/15 aria-disabled:opacity-40"
+        >
+          Before the red part
+        </button>
+      ) : null}
       <div className="mt-2 flex items-center gap-2">
         <button
           type="button"
-          onClick={() => onTurn(null)}
-          disabled={turn == null}
-          className="h-11 rounded-full px-4 text-[15px] font-medium text-slate-700 disabled:opacity-40"
+          {...quickPick(turn == null, () => onTurn(null))}
+          className="h-11 rounded-full px-4 text-[15px] font-medium text-slate-700 aria-disabled:opacity-40"
         >
           Full tour
         </button>

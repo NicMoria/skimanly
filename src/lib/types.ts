@@ -444,6 +444,17 @@ export interface TourMapProps {
   terrain3d: boolean;
   regionLevels: Record<string, DangerLevel>; // SLF region id → max danger level, for the danger overlay
   snowStations: SnowStation[];
+  /**
+   * SnowReport.dailyDates of the report behind snowStations (optional). SLF's daily new snow counts in the map's
+   * 24 h new snow only while it is current (conditions.ts dailySnowCurrent); without it only the measured change does.
+   */
+  snowDailyDates?: readonly string[] | null;
+  /** SnowReport.fetchedAt (optional): the snow legend's time line when no station has a measurement time. */
+  snowFetchedAt?: string | null;
+  /** Where the snow report stands (optional), for the snow legend while the overlay is on and there are no stations. */
+  snowStatus?: 'loading' | 'ok' | 'error';
+  /** Reload the snow report (optional): the snow legend offers "Try again" when it failed. */
+  onRetrySnow?: () => void;
   userLocation: LatLon | null;
   /** Fly-to request. A new object (or new key) triggers a camera move. */
   focus: { lat: number; lon: number; zoom?: number; key: number } | null;

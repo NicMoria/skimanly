@@ -1,4 +1,5 @@
-import { rateTrack } from './risk';
+import { gradeSlopeCap, rateTrack } from './risk';
+import { isSectionId } from './section';
 import type { BulletinSummary, RiskClass, TourDetail, TourRisk, TrackRisk } from './types';
 
 /**
@@ -114,6 +115,16 @@ export function rateCut(
   regions: string[],
   bulletin: BulletinSummary | null,
 ): CutRating | null {
+  return rateCutParts(detail, cut, regions, bulletin)?.rating ?? null;
+}
+
+/** rateCut, plus the classes of every rated sample (padding included) and the rated slice bounds. */
+function rateCutParts(
+  detail: TourDetail,
+  cut: RouteCut | null | undefined,
+  regions: string[],
+  bulletin: BulletinSummary | null,
+): { rating: CutRating; rated: RiskClass[]; p0: number; p1: number } | null {
   const range = cutRange(detail, cut);
   if (!range) return null;
   const [i0, i1] = range;
@@ -154,13 +165,133 @@ export function rateCut(
     if (dz > 0) gain += dz;
   }
   return {
-    range,
-    risk,
-    track: { risk, samples, core },
-    km: Math.round((detail.d[i1] - detail.d[i0]) / 100) / 10,
-    gain: Math.round(gain / 10) * 10,
-    top: Math.round(detail.el[i1]),
+    rating: {
+      range,
+      risk,
+      track: { risk, samples, core },
+      km: Math.round((detail.d[i1] - detail.d[i0]) / 100) / 10,
+      gain: Math.round(gain / 10) * 10,
+      top: Math.round(detail.el[i1]),
+    },
+    rated: rated.samples,
+    p0,
+    p1,
   };
+}
+
+// ─────────────── one-tap suggestion: turn around before the red part ───────────────
+
+/**
+ * The first try turns around this far (along the track) before the full route's first red sample. More than
+ * TURN_PAD_M, so the slope just past the turnaround that the rating includes is still short of the red part.
+ */
+export const SUGGEST_BACK_M = 100;
+/** Each further try turns around this much earlier. */
+export const SUGGEST_STEP_M = 50;
+/**
+ * A suggestion must climb at least this much from the lowest point before the turnaround up to it; below that it
+ * isn't worth suggesting, and the search gives up (further back is lower on almost every tour).
+ */
+export const SUGGEST_MIN_CLIMB_M = 200;
+/** At most this many tries (2 km before the red part with the values above); after that it gives up. */
+export const SUGGEST_MAX_TRIES = 39;
+/**
+ * Never at the foot of the red part: the turnaround and the slope just past it that the rating includes (its
+ * padding) lie at least this much lower than where the red part starts. On a zig-zag skin track 100 m along the
+ * track can be only a few metres lower, right in the red slope's runout.
+ */
+export const SUGGEST_MIN_DROP_M = 50;
+
+export interface TurnSuggestion {
+  /** Turnaround sample (travelled range [0, turn]): what the editor's onTurn takes. */
+  turn: number;
+  /** The shorter route's own rating: exactly what rateCut gives once the suggestion is used. */
+  rating: CutRating;
+  /** The full route's first red sample, counted from the start. */
+  firstRed: number;
+}
+
+/**
+ * One-tap "stop before the red part": the highest turnaround below the full route's first red sample whose own
+ * rating (rateCut: same engine, regions and bulletin, same padding, gap and coverage rules as any cut) is
+ * Favourable or Be careful. It is only a shorter route; the full tour's verdict never changes.
+ *
+ * - Only when the full route rates Not today or Be careful and has red samples (counted from the start).
+ * - Search: turn around SUGGEST_BACK_M before the first red sample (the last sample at or before that distance),
+ *   then SUGGEST_STEP_M further back each try, until a turnaround qualifies; give up (null) when it would climb
+ *   less than SUGGEST_MIN_CLIMB_M, be shorter than MIN_CUT_M, or after SUGGEST_MAX_TRIES.
+ * - A turnaround qualifies when its rating is green or orange (never red, never 'unknown' / no verdict), and no
+ *   sample of its padded rated range is red: neither on the full route nor in the cut's own rating.
+ * - And it is never at the foot of the red part (rules on top of the engine, which at level 2 ignores steep ground
+ *   beside the track; each can only push the turnaround further back): the turnaround and its padding lie at least
+ *   SUGGEST_MIN_DROP_M lower than the first red sample, and have no ground on or near the track (sc / nc, ≈75 m) as
+ *   steep as the gentlest red sample of the full route.
+ * - Never for network sections (sn-*): only part of the way there is rated (src/lib/section.ts).
+ * - The turnaround is stored as a cut (cutFromTurn) and rated from it, so using it gives exactly this rating.
+ */
+export function suggestTurn(
+  detail: TourDetail,
+  regions: string[],
+  bulletin: BulletinSummary | null,
+): TurnSuggestion | null {
+  if (!bulletin || isSectionId(detail.id)) return null;
+  const d = detail.d;
+  const el = detail.el;
+  const n = d?.length ?? 0;
+  if (n < 3 || detail.lat?.length !== n || el?.length !== n) return null;
+  const full = rateTrack(detail, regions, bulletin);
+  if (full.risk.cls !== 'red' && full.risk.cls !== 'orange') return null;
+  const firstRed = full.samples.indexOf('red');
+  if (firstRed < 1) return null;
+  // Slope class of the gentlest red sample, as the engine rated it (a graded route's mapped slope steeper than its
+  // grade allows is rated at the grade's class, and that is the class its red reason names): ground this steep next
+  // to the turnaround is the red slope (or as steep).
+  const cap = gradeSlopeCap(detail.difficulty);
+  let redSc = Infinity;
+  for (let j = firstRed; j < n; j++)
+    if (full.samples[j] === 'red') redSc = Math.min(redSc, Math.min(detail.sc?.[j] ?? 0, cap));
+  const steepAt = (j: number) => Math.max(detail.sc?.[j] ?? 0, detail.nc?.[j] ?? 0);
+
+  let last = -1;
+  for (let k = 0; k < SUGGEST_MAX_TRIES; k++) {
+    const target = d[firstRed] - SUGGEST_BACK_M - k * SUGGEST_STEP_M;
+    // the last sample at or before `target`: at least that far before the red part
+    let i = indexAt(d, target);
+    while (i > 0 && d[i] > target) i--;
+    if (i === last) continue; // samples further apart than a step: already tried
+    last = i;
+    if (!(d[i] - d[0] >= MIN_CUT_M)) return null;
+    let low = el[0];
+    for (let j = 1; j <= i; j++) if (el[j] < low) low = el[j];
+    if (!(el[i] - low >= SUGGEST_MIN_CLIMB_M)) return null;
+
+    const parts = rateCutParts(detail, cutFromTurn(detail, i), regions, bulletin);
+    if (!parts) return null;
+    const { rating, rated, p1 } = parts;
+    const cls = rating.risk.cls;
+    const turn = rating.range[1];
+    if (
+      !(
+        (cls === 'green' || cls === 'orange') &&
+        turn < firstRed &&
+        // firstRed is the full route's first red sample: nothing red on [0, p1] of the full route
+        p1 < firstRed &&
+        !rated.includes('red') &&
+        !rating.track.samples.includes('red')
+      )
+    )
+      continue;
+    // Not at the foot of the red part: well below where it starts, and no ground as steep as it nearby.
+    let top = -Infinity;
+    let steep = 0;
+    for (let j = turn; j <= p1; j++) {
+      if (el[j] > top) top = el[j];
+      steep = Math.max(steep, steepAt(j));
+    }
+    if (!(el[firstRed] - top >= SUGGEST_MIN_DROP_M) || steep >= redSc) continue;
+    return { turn, rating, firstRed };
+  }
+  return null;
 }
 
 /**

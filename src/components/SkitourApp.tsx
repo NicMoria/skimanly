@@ -32,7 +32,18 @@ import { buildSectionSearch, buildTourSearch, sectionsView, type SectionMember }
 import { favoriteCut, useFavorites } from '@/lib/favorites';
 import { isSectionId, sectionRisk } from '@/lib/section';
 import { STORAGE_KEYS, usePersistentState } from '@/lib/storage';
-import { cutFromTurn, cutRange, rateCut, travelledDetail, turnaroundText, type CutRating, type RouteCut } from '@/lib/trim';
+import { holdTitle, tourTitle } from '@/lib/doc-title';
+import {
+  cutFromTurn,
+  cutRange,
+  rateCut,
+  suggestTurn,
+  travelledDetail,
+  turnaroundText,
+  type CutRating,
+  type RouteCut,
+  type TurnSuggestion,
+} from '@/lib/trim';
 import type {
   DangerLevel,
   DangerSubdivision,
@@ -546,6 +557,9 @@ export default function SkitourApp() {
   // A newer bulletin exists (the ratings come from it) but it didn't load.
   const bulletinBehind = behind === 'bulletin' && !catchingUp;
   const bulletinStale = !!bulletin && (expired || !!bulletinState.error || bulletinBehind);
+  // Whether the latest bulletin speaks for the selected day (the guide must not give a "go" from an older one, and
+  // the one-tap turnaround isn't offered). A newer bulletin that didn't load means this one no longer does either.
+  const dayCovered = !!bulletin && !dayNote && !expired && !bulletinBehind;
   // What the user must know about the live data, most important first; it replaces the day note.
   const liveNote: LiveNote | null = !bulletin
     ? null
@@ -628,6 +642,20 @@ export default function SkitourApp() {
   }, [detail, range, index, bulletin, isSection]);
   // Still waiting for what the rating needs (not failed): show "working it out", never "couldn't rate".
   const cutPending = !!range && !cutRating && (indexStatus === 'loading' || bulletinStatus === 'loading');
+  // One tap "turn around before the red part": a shorter route rated like any cut (suggestTurn). Only once the
+  // track, index and bulletin the full verdict uses are all in, only for a day that bulletin covers (and not with an
+  // out-of-date one); never for a network section.
+  const regions = index?.regions;
+  const suggestOk = dayCovered && !bulletinStale;
+  const suggestion: TurnSuggestion | null = useMemo(() => {
+    if (!detail || !regions || !bulletin || isSection || !suggestOk) return null;
+    try {
+      return suggestTurn(detail, regions, bulletin);
+    } catch (e) {
+      console.error('[skitour] turnaround suggestion failed', e);
+      return null;
+    }
+  }, [detail, regions, bulletin, isSection, suggestOk]);
 
   const trackRisk: TourRisk | null =
     (bulletin && index && track && detail ? track.risk : null) ??
@@ -635,9 +663,8 @@ export default function SkitourApp() {
 
   const info = headerInfo(entry, detail);
   const infoName = info?.name;
-  useEffect(() => {
-    document.title = infoName ? `${infoName} — Skimanly` : 'Skimanly — Swiss ski tours & avalanche risk';
-  }, [infoName]);
+  // Held, not just set: on a direct link Next's streamed metadata would write the default title over it.
+  useEffect(() => holdTitle(tourTitle(infoName)), [infoName]);
   const rg = entry?.rg || (detail && index ? summitRegion(detail, index.regions) : '');
   const regionName = rg ? regionNames[rg] ?? '' : '';
   const regionBulletin: RegionBulletin | null = useMemo(() => {
@@ -931,9 +958,6 @@ export default function SkitourApp() {
     }
   }, [detail, range, notify]);
 
-  // Whether the latest bulletin speaks for the selected day (the guide must not give a "go" from an older one).
-  // A newer bulletin that didn't load means this one no longer does either.
-  const dayCovered = !!bulletin && !dayNote && !expired && !bulletinBehind;
   const dayUncoveredNote = !bulletin
     ? 'No avalanche bulletin loaded.'
     : dayNote ??
@@ -1076,6 +1100,8 @@ export default function SkitourApp() {
       onSelectRoute={onSelectTour}
       cut={detailCut}
       onCutChange={onCutChange}
+      suggestion={suggestion}
+      dayCovered={dayCovered}
     />
   ) : (
     <TourListPanel
@@ -1161,6 +1187,10 @@ export default function SkitourApp() {
             terrain3d={layers.terrain3d}
             regionLevels={levels}
             snowStations={snowStations}
+            snowDailyDates={snowState.data?.dailyDates ?? null}
+            snowFetchedAt={snowState.data?.fetchedAt ?? null}
+            snowStatus={snowState.data ? 'ok' : snowState.error ? 'error' : 'loading'}
+            onRetrySnow={snowState.reload}
             userLocation={userLocation}
             focus={focus}
             bottomPadding={bottomPadding}

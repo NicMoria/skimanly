@@ -19,7 +19,6 @@ import {
   rampExpression,
   routeLineFeatures,
   sectionIds,
-  snowToGeoJSON,
   solidStops,
   toursToGeoJSON,
   trackBounds,
@@ -28,6 +27,8 @@ import {
 } from './geo';
 import { MapUnavailable } from '../Overlays';
 import { DONUT_PREFIX, PIXEL_RATIO, drawDonut } from './images';
+import SnowMapPanel, { popupInFront } from './SnowMapPanel';
+import { dailySnowState, snowToGeoJSON } from './snow-layer';
 import {
   GLYPH_PREFIX,
   L,
@@ -38,6 +39,7 @@ import {
   TAP_LAYERS,
   TERRAIN_EXAGGERATION,
   buildStyle,
+  snowSelFilter,
 } from './style';
 
 /** Height of the floating search bar the shell draws over the top of the map. */
@@ -51,6 +53,7 @@ const LINES_BATCH = 400;
 
 type GeoJSONSource = maplibregl.GeoJSONSource;
 const NO_ALTS: MapAltRoute[] = [];
+const NO_STATIONS: TourMapProps['snowStations'] = [];
 type CameraTarget = { id: string; detail: TourDetail };
 
 const prefersReducedMotion = () =>
@@ -128,7 +131,6 @@ export default function TourMap(props: TourMapProps) {
     selected,
     overlays,
     terrain3d,
-    snowStations,
     userLocation,
     focus,
     bottomPadding,
@@ -136,6 +138,7 @@ export default function TourMap(props: TourMapProps) {
   const ratings = useStableRecord<RiskClass>(props.ratings);
   const alternatives = props.alternatives ?? NO_ALTS;
   const regionLevels = useStableRecord<DangerLevel>(props.regionLevels);
+  const snowStations = props.snowStations ?? NO_STATIONS;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -169,6 +172,10 @@ export default function TourMap(props: TourMapProps) {
   const regionsStateRef = useRef<'idle' | 'loading' | 'done'>('idle');
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const pendingPaddingRef = useRef<(() => void) | null>(null);
+  // Snow station whose card is open (code). The ref serves the map's tap handler, registered once.
+  const [snowSel, setSnowSel] = useState<string | null>(null);
+  const snowSelRef = useRef(snowSel);
+  snowSelRef.current = snowSel;
 
   // ─────────────── helpers bound to the live map ───────────────
 
@@ -547,14 +554,54 @@ export default function TourMap(props: TourMapProps) {
       return true;
     };
 
+    /** The open route right under the finger: it wins over a snow station. */
+    const onOpenRoute = (pt: maplibregl.Point): boolean =>
+      !!routeRef.current &&
+      !!map.getLayer(L.routeCasing) &&
+      map.queryRenderedFeatures(hitBox(pt, coarse ? 6 : 2), { layers: [L.routeCasing] }).length > 0;
+
+    /** The snow station under the finger (its invisible 44 px hit disc), the nearest if several; null if none / off. */
+    const tapStation = (pt: maplibregl.Point): string | null => {
+      if (!map.getLayer(L.snowHit) || map.getLayoutProperty(L.snowHit, 'visibility') === 'none') return null;
+      let best: string | null = null;
+      let bestD = Infinity;
+      for (const f of map.queryRenderedFeatures(pt, { layers: [L.snowHit] })) {
+        const code = f.properties?.code;
+        if (typeof code !== 'string' || f.geometry.type !== 'Point') continue;
+        const q = map.project(f.geometry.coordinates as [number, number]);
+        const d = Math.hypot(q.x - pt.x, q.y - pt.y);
+        if (d < bestD) {
+          bestD = d;
+          best = code;
+        }
+      }
+      return best;
+    };
+
     map.on('click', (e: maplibregl.MapMouseEvent) => {
       const feats = map.queryRenderedFeatures(hitBox(e.point, coarse ? 18 : 7), {
         layers: tapLayers().filter((id) => id !== L.netHit),
       });
       if (!feats.length) {
-        if (!tapLines(e.point)) propsRef.current.onMapClick?.();
+        // Tour pins, route lines and the open route win over snow stations.
+        if (tapLines(e.point)) {
+          setSnowSel(null);
+          return;
+        }
+        const station = onOpenRoute(e.point) ? null : tapStation(e.point);
+        if (station) {
+          setSnowSel(station);
+          return;
+        }
+        // A tap elsewhere closes an open station card, and only that.
+        if (snowSelRef.current) {
+          setSnowSel(null);
+          return;
+        }
+        propsRef.current.onMapClick?.();
         return;
       }
+      setSnowSel(null);
       // Nearest feature wins; on a tie prefer selected > summit > other route > cluster.
       let best = feats[0];
       let bestScore = Infinity;
@@ -596,7 +643,8 @@ export default function TourMap(props: TourMapProps) {
     if (canHover) {
       let last = false;
       map.on('mousemove', (e: maplibregl.MapMouseEvent) => {
-        const hit = map.queryRenderedFeatures(hitBox(e.point, 4), { layers: tapLayers() }).length > 0;
+        const layers = [...tapLayers(), ...(map.getLayer(L.snowCircle) ? [L.snowCircle] : [])];
+        const hit = map.queryRenderedFeatures(hitBox(e.point, 4), { layers }).length > 0;
         if (hit !== last) {
           map.getCanvas().style.cursor = hit ? 'pointer' : '';
           last = hit;
@@ -859,11 +907,82 @@ export default function TourMap(props: TourMapProps) {
     map.setPaintProperty(L.dangerFill, 'fill-color', dangerColorExpression(regionLevels));
   }, [loadedMap, regionLevels]);
 
+  // ─────────────── snow depth (SLF stations) ───────────────
+
+  // A clock for the snow layer while it is on: ages ("25 min ago"), stations turning too old, SLF's daily data going
+  // out of date. It is set afresh while rendering when the overlay comes on, so the first frame never judges ages by
+  // an old clock, and when the page comes back (background timers sleep).
+  const [now, setNow] = useState(() => Date.now());
+  const [clockOn, setClockOn] = useState(snow);
+  if (clockOn !== snow) {
+    setClockOn(snow);
+    if (snow) setNow(Date.now());
+  }
+  useEffect(() => {
+    if (!snow) return;
+    const tick = () => setNow(Date.now());
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    const id = window.setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', tick);
+    };
+  }, [snow]);
+
+  // SLF's daily new snow counts only while current. Missing (didn't load, or not passed) or out of date: "+N" is the
+  // measured change only, and the legend and card say so (SnowMapPanel dailyNotice).
+  const { current: dailyCurrent, lastDate: dailyLastDate } = dailySnowState(props.snowDailyDates, now);
+  const snowFC = useMemo(
+    () => snowToGeoJSON(snowStations, { now, dailyCurrent }),
+    [snowStations, now, dailyCurrent],
+  );
+  // The clock ticks every minute: hand the map new data only when what it draws changes.
+  const snowSig = useMemo(
+    () =>
+      snowFC.features
+        .map((f) => `${f.properties?.code}|${f.properties?.cls}|${f.properties?.label}|${f.properties?.fresh}`)
+        .join(';'),
+    [snowFC],
+  );
   useEffect(() => {
     const map = getLive();
     if (!map) return;
-    (map.getSource(S.snow) as GeoJSONSource | undefined)?.setData(snowToGeoJSON(snowStations ?? []));
-  }, [loadedMap, snowStations]);
+    (map.getSource(S.snow) as GeoJSONSource | undefined)?.setData(snowFC);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, snowStations, snowSig]);
+
+  // The station card: closed when the overlay goes off or the station drops out of the data.
+  const selStation = useMemo(
+    () => (snow && snowSel ? snowStations.find((s) => s.code === snowSel) ?? null : null),
+    [snow, snowSel, snowStations],
+  );
+  useEffect(() => {
+    if (snowSel && !selStation) setSnowSel(null);
+  }, [snowSel, selStation]);
+  useEffect(() => {
+    const map = getLive();
+    if (!map) return;
+    map.setFilter(L.snowSel, snowSelFilter(selStation ? selStation.code : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, selStation]);
+  // Escape closes the card (capture + preventDefault: not the open tour as well). A modal, menu or search in front
+  // closes first: they handle their own Escape.
+  useEffect(() => {
+    if (!selStation) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (popupInFront(document)) return;
+      e.preventDefault();
+      setSnowSel(null);
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [selStation]);
 
   // ─────────────── 3D terrain ───────────────
 
@@ -981,9 +1100,31 @@ export default function TourMap(props: TourMapProps) {
   }, [loadedMap, bottomPadding]);
 
   return (
-    <div className="skt-map relative h-full w-full overflow-hidden" style={{ background: MAP_BACKGROUND }}>
+    <div
+      className="skt-map relative h-full w-full overflow-hidden"
+      style={
+        {
+          background: MAP_BACKGROUND,
+          '--skt-snow-pb': `${Number.isFinite(bottomPadding) ? Math.max(0, bottomPadding) : 0}px`,
+        } as React.CSSProperties
+      }
+    >
       {/* inline position: maplibre-gl.css sets .maplibregl-map { position: relative } */}
       <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
+      {snow && !failed ? (
+        <SnowMapPanel
+          stations={snowStations}
+          now={now}
+          dailyCurrent={dailyCurrent}
+          dailyLastDate={dailyLastDate}
+          fetchedAt={props.snowFetchedAt}
+          status={props.snowStatus}
+          onRetry={props.onRetrySnow}
+          selected={selStation}
+          onCloseStation={() => setSnowSel(null)}
+          tour={selectedId}
+        />
+      ) : null}
       {failed ? <MapUnavailable text="The map can’t start on this device. The tour list still works." /> : null}
       <style>{MAP_CSS}</style>
     </div>
@@ -1006,6 +1147,21 @@ const MAP_CSS = `
 .skt-map .maplibregl-ctrl-attrib-button { width: 24px; height: 24px; border-radius: 12px; background-color: transparent; }
 .skt-map .maplibregl-ctrl-bottom-left .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button { left: 0; }
 .skt-map .maplibregl-ctrl-bottom-left .maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 2px 8px 2px 26px; }
+/* Snow legend + station card: top left, under the phone search bar (top 10 + 48 px), clear of the map buttons on the
+   right (12 + 48 px) and above the bottom sheet (--skt-snow-pb). Wide screens have no search bar over the map. */
+.skt-snow {
+  position: absolute; z-index: 10; pointer-events: none;
+  top: calc(env(safe-area-inset-top, 0px) + 70px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  width: min(288px, calc(100% - 84px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: calc(100% - env(safe-area-inset-top, 0px) - 82px - var(--skt-snow-pb, 0px));
+}
+@media (min-width: 768px) {
+  .skt-snow {
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    max-height: calc(100% - env(safe-area-inset-top, 0px) - 24px - var(--skt-snow-pb, 0px));
+  }
+}
 .skt-user { position: relative; width: 18px; height: 18px; pointer-events: none; }
 .skt-user__dot { position: absolute; inset: 0; border-radius: 50%; background: ${USER_BLUE};
   border: 3px solid #fff; box-shadow: 0 1px 4px rgba(15,23,42,0.35); }

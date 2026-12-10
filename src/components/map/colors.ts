@@ -31,13 +31,16 @@ export const USER_BLUE = '#2563eb';
 /** Route network lines: the blue of swisstopo's ski-route map, so the lines look like the official ones. */
 export const ROUTE_BLUE = '#1d4ed8';
 
-/** Snow-station colours: depth only → icy blue; fresh snow in the last 24 h → deeper blue/violet. */
-export const SNOW_COLORS = {
-  none: '#94a3b8',
-  base: '#38bdf8',
-  fresh: '#3b82f6',
-  lots: '#7c3aed',
-};
+/**
+ * Snow-depth classes of the station layer (snow-layer.ts SNOW_DEPTH_STEPS: 0, 1–24, 25–49, 50–99, 100–149,
+ * 150–199, 200+ cm): one sequential ramp, light blue → deep blue → violet (OKLCH L 0.77 → 0.33, each step ≥ 0.06
+ * darker, hue spread < 40°, the lightest still 2:1 on white). Never the verdict colours.
+ */
+export const SNOW_DEPTH_COLORS = ['#80bce9', '#65a3dd', '#4f89d1', '#406fc2', '#3754b0', '#32399b', '#2d1d83'] as const;
+/** A station without a current depth (none measured, or older than STATION_MAX_AGE_H): a small neutral grey disc. */
+export const SNOW_NO_DATA = { fill: '#d4d4d4', stroke: '#737373' };
+/** Outline of the depth discs: a thin dark ring keeps the pale classes visible on the white winter map. */
+export const SNOW_OUTLINE = 'rgba(15,23,42,0.55)';
 
 /** Clear alpine winter sky for the 3D view. */
 export const SKY = {

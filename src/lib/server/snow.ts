@@ -190,35 +190,57 @@ export function buildSnowReport(
 
 const stationsMemo = new Memo<ImisStation[]>({ ttlMs: 12 * 3600_000, staleOnErrorMs: 7 * 24 * 3600_000, maxEntries: 1 });
 const dailyMemo = new Memo<ImisDailySnow[]>({ ttlMs: 30 * 60_000, staleOnErrorMs: 24 * 3600_000, maxEntries: 1 });
+/**
+ * The ≈3.3 MB measurements, memoized on their own for this long (with the time they were fetched, which becomes the
+ * report's fetchedAt): while SLF's daily snow is down the report is rebuilt every PARTIAL_REPORT_TTL_MS to retry it,
+ * and that retry must not download them again each time.
+ */
+export const MEASUREMENTS_TTL_MS = 10 * 60_000;
+const measurementsMemo = new Memo<{ rows: ImisMeasurement[]; at: number }>({
+  ttlMs: MEASUREMENTS_TTL_MS,
+  maxEntries: 1,
+});
 const REPORT_STALE_ON_ERROR_MS = 6 * 3600_000;
-const reportMemo = new Memo<SnowReport>({ ttlMs: 10 * 60_000, staleOnErrorMs: REPORT_STALE_ON_ERROR_MS, maxEntries: 1 });
+/** Full reports, fresh for 10 min. No stale-on-error here: getSnowReport keeps the fallback (`last`) itself. */
+const reportMemo = new Memo<SnowReport>({ ttlMs: 10 * 60_000, maxEntries: 1 });
 
 /**
  * A report without SLF's daily snow (that fetch failed) is kept only this long, so the next request soon retries the
  * daily fetch; /api/snow caches it at the CDN for as short (CACHE_SHORT).
  */
 export const PARTIAL_REPORT_TTL_MS = 60_000;
+/**
+ * After a failed load, the last report (`last`) is served for this long without trying again, so a broken or hanging
+ * upstream isn't hit (and waited for) on every request.
+ */
+export const RETRY_AFTER_FAILURE_MS = 60_000;
 
-/** The last report without daily snow: fresh for PARTIAL_REPORT_TTL_MS, then only a fallback if everything fails. */
-let partial: { report: SnowReport; storedAt: number } | null = null;
+/**
+ * The newest report served, with or without daily snow, and when it was built. A report without daily snow is fresh
+ * for PARTIAL_REPORT_TTL_MS only; any report is the fallback for REPORT_STALE_ON_ERROR_MS when loads fail. Only the
+ * newest is kept, so a fresh report without daily snow never gives way to an older full one.
+ */
+let last: { report: SnowReport; storedAt: number } | null = null;
+/** No new load before this (a load failed and `last` is served instead). */
+let retryAt = 0;
 
 export async function getSnowReport(): Promise<SnowReport> {
-  if (partial && Date.now() - partial.storedAt < PARTIAL_REPORT_TTL_MS) return partial.report;
+  const now = Date.now();
+  if (last && !last.report.dailyDates && now - last.storedAt < PARTIAL_REPORT_TTL_MS) return last.report;
+  if (last && now < retryAt && now - last.storedAt <= REPORT_STALE_ON_ERROR_MS) return last.report;
   try {
     const report = await loadReport();
-    if (report.dailyDates) {
-      partial = null;
-    } else {
-      // Fresh stations without daily snow: kept for PARTIAL_REPORT_TTL_MS only, and never replaced by an older full
-      // report (reportMemo is emptied, so it can't serve one stale).
-      partial = { report, storedAt: Date.now() };
-      reportMemo.clear();
-    }
+    retryAt = 0;
+    if (last?.report !== report) last = { report, storedAt: Date.now() };
+    // Without daily snow: rebuilt (daily fetch retried) after PARTIAL_REPORT_TTL_MS, not served for the memo's 10 min.
+    if (!report.dailyDates) reportMemo.clear();
     return report;
   } catch (err) {
-    // Everything failed and reportMemo has no recent full report: serve the last one without daily snow, as
-    // reportMemo would (stale on error).
-    if (partial && Date.now() - partial.storedAt <= REPORT_STALE_ON_ERROR_MS) return partial.report;
+    // The load failed: serve the newest report while it is recent enough, and don't try again for a minute.
+    if (last && Date.now() - last.storedAt <= REPORT_STALE_ON_ERROR_MS) {
+      retryAt = Date.now() + RETRY_AFTER_FAILURE_MS;
+      return last.report;
+    }
     throw err;
   }
 }
@@ -231,8 +253,13 @@ function loadReport(): Promise<SnowReport> {
         if (!Array.isArray(s) || s.length === 0) throw new Error('IMIS stations: empty response');
         return s;
       }),
-      // ≈3.3 MB — too big for the Next.js fetch data cache (2 MB), so no-store (the default in fetchJson).
-      fetchJson<ImisMeasurement[]>(IMIS_MEASUREMENTS_URL, { timeoutMs: 20_000 }),
+      // ≈3.3 MB — too big for the Next.js fetch data cache (2 MB), so no-store (the default in fetchJson); memoized
+      // in-process instead (MEASUREMENTS_TTL_MS).
+      measurementsMemo.get('measurements', async () => {
+        const m = await fetchJson<ImisMeasurement[]>(IMIS_MEASUREMENTS_URL, { timeoutMs: 20_000 });
+        if (!Array.isArray(m) || m.length === 0) throw new Error('IMIS measurements: empty response');
+        return { rows: m, at: Date.now() };
+      }),
       // Optional: without it the report has no dailyDates / hn, but still loads.
       dailyMemo
         .get('daily', async () => {
@@ -245,8 +272,8 @@ function loadReport(): Promise<SnowReport> {
           return null;
         }),
     ]);
-    if (!Array.isArray(measurements) || measurements.length === 0) throw new Error('IMIS measurements: empty response');
-    const report = buildSnowReport(stations, measurements, new Date(), daily);
+    // fetchedAt: when the measurements were fetched (up to MEASUREMENTS_TTL_MS before this rebuild), not now.
+    const report = buildSnowReport(stations, measurements.rows, new Date(measurements.at), daily);
     if (report.stations.length === 0) throw new Error('IMIS: no station reports a snow depth');
     return report;
   });

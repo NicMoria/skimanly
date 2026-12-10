@@ -70,7 +70,7 @@ body {
   }
 }
 
-/* ───────────── First-visit intro (src/components/IntroSplash.tsx) ─────────────
+/* ───────────── Intro on every load (src/components/IntroSplash.tsx) ─────────────
    Timeline (s): dawn + skin track 0.28–1.75 · summit 1.71 · carve 1.82–2.8 · name 2.59 · tag 3.08 · lift-off 3.85–4.65.
    Keep INTRO_TOTAL_MS in src/lib/intro.ts ≥ the end of the lift-off. */
 .intro {
@@ -107,7 +107,7 @@ body {
     intro-exit 800ms cubic-bezier(0.32, 0.72, 0, 1) 3850ms forwards,
     intro-skip 300ms ease-out forwards;
 }
-html.intro-seen .intro {
+html.intro-off .intro {
   display: none;
 }
 .intro-art {
