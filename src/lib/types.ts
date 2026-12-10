@@ -276,6 +276,23 @@ export interface WeatherForecast {
     snowfall: number[]; // cm
     cloud: number[]; // %
     weatherCode: number[];
+    /** Precipitation (mm water, rain + snow) in the preceding hour. Optional: older cached responses lack it. */
+    precip?: number[];
+    /** Sunshine in the preceding hour (0–1 h). Optional: older cached responses lack it. */
+    sun?: number[];
+  };
+  /**
+   * Model hours of the 3 days before today (Open-Meteo `past_days=3`, same point and elevation), oldest first, for the
+   * snow-quality estimate. Not measurements. Optional: older cached responses lack it.
+   */
+  past?: {
+    time: string[]; // ISO local, hourly, the 72 h before today 00:00
+    temp: number[];
+    gust: number[];
+    freezingLevel: number[];
+    snowfall: number[]; // cm (Open-Meteo's fixed 0.7 cm per mm of water: under-reads cold powder)
+    precip: number[]; // mm water
+    sun: number[]; // h of sunshine in the hour (0–1)
   };
 }
 
@@ -296,11 +313,38 @@ export interface SnowStation {
   vw: number | null; // wind speed mean (km/h)
   vwMax: number | null; // wind gust max (km/h)
   time: string | null; // ISO of latest measurement
+  /** IMIS station type: 'SNOW_FLAT' (flat field), 'SNOW_SLOPE' (on a slope: not used for estimates), 'FLOWCAPT'. */
+  type?: string;
+  /**
+   * New snow per day (cm), aligned with SnowReport.dailyDates: SLF's SNOWPACK model at the station (`HN_1D`), the 24 h
+   * to ≈07:00 local of that date. Values under 2 cm come as 0. null = no value (never read it as 0).
+   */
+  hn?: (number | null)[];
+  /** Highest snow-surface temperature in the last 24 h (°C, clamped to ≤ 0; null without a sensor or under 5 cm of snow). */
+  tssMax?: number | null;
+  /** Highest air temperature in the last 24 h (°C). */
+  taMax?: number | null;
+  /** Highest gust in the last 24 h (km/h; flat, sheltered station: ridge wind is stronger). */
+  gustMax?: number | null;
 }
 
 export interface SnowReport {
   fetchedAt: string;
   stations: SnowStation[];
+  /** 'YYYY-MM-DD', oldest first (7 days): the dates of SnowStation.hn. Absent when SLF's daily snow didn't load. */
+  dailyDates?: string[];
+}
+
+/**
+ * Network sections for search (public/data/sections-search.json, written with tour-lines.json from the same run).
+ * Only sections named "Route near <summit>"; `names` holds the summit names. Opening a row opens tour id `sn-<n>`.
+ */
+export interface SectionSearchFile {
+  v: 1;
+  generatedAt: string; // = TourLinesFile.generatedAt of the same run
+  names: string[]; // summit names (the X of "Route near X")
+  /** [n, nameIdx, lat, lon, el, lo, g]: id `sn-<n>`, top lat/lon (= entry lat/lon), top el, lowest el, gain (m). */
+  s: [number, number, number, number, number, number, number][];
 }
 
 // ─────────────────────────── live: place search (GET /api/geocode?q=) ───────────────────────────

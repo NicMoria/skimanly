@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { snowFlags, weatherFlags, weatherLabel } from '@/lib/conditions';
+import { dailySnowCurrent, forecastNewSnowCm, snowFlags, weatherFlags, weatherLabel } from '@/lib/conditions';
 import type { DayWeather, SnowStation, WeatherForecast } from '@/lib/types';
 
 const TOUR = { el: 3000, lo: 1500, hi: 3000 };
@@ -32,11 +32,37 @@ describe('weatherFlags', () => {
     expect(f[0].text).toMatch(/^Good conditions: Mainly clear, −8 °C to −2 °C, gusts 30 km\/h/);
   });
 
-  it('new snow: ≥ 20 cm orange, ≥ 40 cm red', () => {
-    expect(sev(weatherFlags(day({ snowfallCm: 19, precipMm: 13 }), TOUR))).toEqual(['green']);
-    const o = weatherFlags(day({ snowfallCm: 20, precipMm: 14 }), TOUR);
+  it('new snow: ≥ 20 cm orange, ≥ 40 cm red (near 0 °C the model figure stands)', () => {
+    const mild = { tMin: 0, tMax: 2 };
+    expect(sev(weatherFlags(day({ ...mild, snowfallCm: 19, precipMm: 13 }), TOUR))).toEqual(['green']);
+    const o = weatherFlags(day({ ...mild, snowfallCm: 20, precipMm: 14 }), TOUR);
     expect(o).toEqual([{ severity: 'orange', text: expect.stringMatching(/New snow: ≈20 cm/) }]);
-    expect(sev(weatherFlags(day({ snowfallCm: 40, precipMm: 28 }), TOUR))).toEqual(['red']);
+    expect(sev(weatherFlags(day({ ...mild, snowfallCm: 40, precipMm: 28 }), TOUR))).toEqual(['red']);
+  });
+
+  it('new snow: cold snow is lighter, so the model figure is raised (warns earlier)', () => {
+    // −8…−2 °C: 11 cm by Open-Meteo's 0.7 cm/mm ≈ 21 cm of new snow
+    const o = weatherFlags(day({ snowfallCm: 11, precipMm: 15.7 }), TOUR);
+    expect(o).toEqual([{ severity: 'orange', text: expect.stringMatching(/New snow: ≈21 cm/) }]);
+    expect(sev(weatherFlags(day({ snowfallCm: 22, precipMm: 31.4 }), TOUR))).toEqual(['red']);
+    // the rain split keeps the model's own snowfall: no rain here
+    expect(texts(o)).not.toMatch(/Rain/);
+  });
+
+  it('heavy daytime cloud is not flagged separately when the raised new snow is already flagged', () => {
+    const hourly: WeatherForecast['hourly'] = {
+      time: ['2026-12-10T08:00', '2026-12-10T12:00'],
+      temp: [-5, -4],
+      wind: [10, 10],
+      gust: [20, 20],
+      freezingLevel: [1500, 1500],
+      snowfall: [1, 1],
+      cloud: [100, 100],
+      weatherCode: [71, 71],
+    };
+    const f = weatherFlags(day({ snowfallCm: 12, precipMm: 17, weatherCode: 71 }), TOUR, hourly);
+    expect(texts(f)).toMatch(/New snow: ≈23 cm/);
+    expect(texts(f)).not.toMatch(/Poor visibility/);
   });
 
   it('wind: gusts ≥ 60 km/h orange, ≥ 90 km/h red; daytime hourly gusts can raise it', () => {
@@ -141,6 +167,139 @@ describe('snowFlags', () => {
       { severity: 'green', text: 'Snow depth 120 cm at Weissfluhjoch (2536 m), +5 cm in 24 h' },
     ]);
     expect(snowFlags([], NOW)).toEqual([]);
+    // the same 24 h figure as the flag and the station rows: SLF's daily value when it is higher than the change
+    expect(snowFlags([st({ hs24: 3, hn: [0, 0, 0, 0, 0, 0, 12] })], NOW)).toEqual([
+      { severity: 'green', text: 'Snow depth 120 cm at Weissfluhjoch (2536 m), +12 cm in 24 h' },
+    ]);
+  });
+});
+
+describe('snowFlags: cautious station choice', () => {
+  const NOW = Date.parse('2026-12-10T08:00:00Z');
+  const st = (p: Partial<SnowStation>): SnowStation => ({
+    code: 'X',
+    label: 'X',
+    lat: 46.8,
+    lon: 9.8,
+    elevation: 2300,
+    hs: 100,
+    hs24: 0,
+    ta: -6,
+    vw: 10,
+    vwMax: 20,
+    time: '2026-12-10T07:30:00Z',
+    type: 'SNOW_FLAT',
+    ...p,
+  });
+
+  it('24 h new snow: the higher of the depth change and SLF daily new snow, the most of any station', () => {
+    const f = snowFlags(
+      [st({ label: 'Near', hs24: 8, hn: [0, 0, 0, 0, 0, 0, 12] }), st({ label: 'Far', hs24: 4, hn: [0, 0, 0, 0, 0, 0, 26] })],
+      NOW,
+    );
+    expect(f).toEqual([{ severity: 'orange', text: '+26 cm of new snow in 24 h at Far (2300 m)' }]);
+    expect(texts(snowFlags([st({ hs24: 42, hn: [0, 0, 0, 0, 0, 0, 30] })], NOW))).toMatch(/^\+42 cm of new snow in 24 h/);
+    // a null last day is not 0: the depth change still counts
+    expect(texts(snowFlags([st({ hs24: 21, hn: [0, 0, 0, 0, 0, 0, null] })], NOW))).toMatch(/\+21 cm of new snow in 24 h/);
+  });
+
+  it('3-day new snow is flagged only when it is more severe than the 24 h flag', () => {
+    const three = snowFlags([st({ label: 'A', hs24: 5, hn: [0, 0, 0, 0, 10, 8, 4] })], NOW);
+    expect(three).toEqual([
+      {
+        severity: 'orange',
+        text: '+22 cm of new snow in 3 days at A (2300 m) — fresh snow and drifts are easy to trigger',
+      },
+    ]);
+    // 24 h already orange, 3 days red → both
+    const both = snowFlags([st({ label: 'A', hs24: 0, hn: [0, 0, 0, 0, 12, 10, 22] })], NOW);
+    expect(sev(both)).toEqual(['red', 'orange']);
+    expect(texts(both)).toMatch(/\+44 cm of new snow in 3 days at A/);
+    // 24 h and 3 days both orange → the 24 h flag only
+    const same = snowFlags([st({ label: 'A', hs24: 0, hn: [0, 0, 0, 0, 0, 2, 22] })], NOW);
+    expect(same).toEqual([{ severity: 'orange', text: '+22 cm of new snow in 24 h at A (2300 m)' }]);
+    // nulls are left out of the sum (a lower bound), the highest station wins
+    const f = snowFlags([st({ label: 'A', hn: [null, null, null, null, 12, null, 9] }), st({ label: 'B', hn: [0, 0, 0, 0, 1, 1, 1] })], NOW);
+    expect(texts(f)).toMatch(/\+21 cm of new snow in 3 days at A/);
+  });
+
+  it('wind: the strongest of the 30-min and 24 h gusts at any fresh station', () => {
+    const f = snowFlags([st({ label: 'Calm', vwMax: 20, gustMax: 30 }), st({ label: 'Gusty', vwMax: 40, gustMax: 66 })], NOW);
+    expect(f).toEqual([{ severity: 'orange', text: 'Strong wind measured: gusts 66 km/h at Gusty (2300 m) — snow is being drifted' }]);
+    expect(sev(snowFlags([st({ gustMax: 59 })], NOW))).toEqual(['green']);
+  });
+
+  it('thin snow: the lowest of the flat-field stations and the nearest station, whatever its type', () => {
+    const f = snowFlags([st({ label: 'High', elevation: 2600, hs: 90 }), st({ label: 'Low', elevation: 1700, hs: 18 })], NOW);
+    expect(texts(f)).toMatch(/Thin snow cover: 18 cm at Low \(1700 m\)/);
+    // the nearest station is a slope station: its thin reading counts, a flat-field depth further away doesn't cancel it
+    const nearSlope = snowFlags(
+      [st({ label: 'SLOPE', type: 'SNOW_SLOPE', hs: 8, elevation: 2500 }), st({ label: 'FLAT', hs: 80, elevation: 2100 })],
+      NOW,
+    );
+    expect(nearSlope).toEqual([{ severity: 'orange', text: 'Thin snow cover: 8 cm at SLOPE (2500 m) — watch for rocks' }]);
+    // a slope station that isn't the nearest (with a depth) doesn't count: slopes read bare ground on sunny days
+    const farSlope = snowFlags([st({ label: 'Flat', hs: 80 }), st({ label: 'Slope', type: 'SNOW_SLOPE', hs: 0 })], NOW);
+    expect(farSlope).toEqual([{ severity: 'green', text: 'Snow depth 80 cm at Flat (2300 m)' }]);
+    // the nearest without a depth is skipped: the next one with a depth is the nearest
+    const skip = snowFlags(
+      [st({ label: 'NoHs', type: 'SNOW_SLOPE', hs: null }), st({ label: 'Slope', type: 'SNOW_SLOPE', hs: 5 }), st({ label: 'Flat', hs: 80 })],
+      NOW,
+    );
+    expect(texts(skip)).toMatch(/^Thin snow cover: 5 cm at Slope/);
+    // only slope stations: they all count, never a green line for a thin reading
+    const onlySlope = snowFlags([st({ label: 'Slope', type: 'SNOW_SLOPE', hs: 12 })], NOW);
+    expect(onlySlope).toEqual([{ severity: 'orange', text: 'Thin snow cover: 12 cm at Slope (2300 m) — watch for rocks' }]);
+    const slopes = snowFlags([st({ label: 'S1', type: 'SNOW_SLOPE', hs: 80 }), st({ label: 'S2', type: 'SNOW_SLOPE', hs: 12 })], NOW);
+    expect(texts(slopes)).toMatch(/^Thin snow cover: 12 cm at S2/);
+  });
+
+  it('never a green line next to a warning; stale stations are ignored for every flag', () => {
+    const f = snowFlags([st({ hs: 120, hs24: 2 }), st({ label: 'Old', hs24: 60, vwMax: 99, hs: 5, time: '2026-12-08T12:00:00Z' })], NOW);
+    expect(f).toEqual([{ severity: 'green', text: 'Snow depth 120 cm at X (2300 m), +2 cm in 24 h' }]);
+    const w = snowFlags([st({ hs: 120, hs24: 25 })], NOW);
+    expect(sev(w)).toEqual(['orange']);
+  });
+});
+
+describe('dailySnowCurrent', () => {
+  // 2026-12-10 13:00 Zurich
+  const NOW = Date.parse('2026-12-10T12:00:00Z');
+  const week = (last: string) => Array.from({ length: 7 }, (_, i) => new Date(Date.parse(`${last}T00:00:00Z`) - (6 - i) * 864e5).toISOString().slice(0, 10));
+
+  it('is current when SLF’s last day is today or yesterday (Europe/Zurich)', () => {
+    expect(dailySnowCurrent(week('2026-12-10'), NOW)).toBe(true);
+    expect(dailySnowCurrent(week('2026-12-09'), NOW)).toBe(true);
+  });
+
+  it('is out of date from 2 days back, and missing data is never current', () => {
+    expect(dailySnowCurrent(week('2026-12-08'), NOW)).toBe(false);
+    expect(dailySnowCurrent(week('2026-12-07'), NOW)).toBe(false);
+    expect(dailySnowCurrent([], NOW)).toBe(false);
+    expect(dailySnowCurrent(undefined, NOW)).toBe(false);
+    expect(dailySnowCurrent(null, NOW)).toBe(false);
+    expect(dailySnowCurrent(['garbage'], NOW)).toBe(false);
+  });
+
+  it('uses the Zurich date, not UTC', () => {
+    // 2026-12-10 23:30 UTC = 2026-12-11 00:30 Zurich: the 9th is now 2 days back
+    const lateUtc = Date.parse('2026-12-10T23:30:00Z');
+    expect(dailySnowCurrent(week('2026-12-09'), lateUtc)).toBe(false);
+    expect(dailySnowCurrent(week('2026-12-10'), lateUtc)).toBe(true);
+  });
+});
+
+describe('forecastNewSnowCm', () => {
+  it('raises Open-Meteo snowfall for cold snow (Hedstrom & Pomeroy density), never lowers it', () => {
+    // −5 °C: ρ ≈ 75 kg/m³ → 10 cm (14.3 mm) ≈ 19 cm
+    expect(forecastNewSnowCm(day({ snowfallCm: 10, tMin: -8, tMax: -2 }))).toBeCloseTo(18.96, 1);
+    // colder than −20 °C is clamped: ≈ 2.1×
+    expect(forecastNewSnowCm(day({ snowfallCm: 10, tMin: -30, tMax: -25 }))).toBeCloseTo(21.03, 1);
+    // near 0 °C and warmer the model figure stands
+    expect(forecastNewSnowCm(day({ snowfallCm: 10, tMin: 0, tMax: 4 }))).toBe(10);
+    expect(forecastNewSnowCm(day({ snowfallCm: 0 }))).toBe(0);
+    expect(forecastNewSnowCm(day({ snowfallCm: NaN }))).toBe(0);
+    expect(forecastNewSnowCm(day({ snowfallCm: 10, tMin: NaN, tMax: NaN }))).toBe(10);
   });
 });
 

@@ -106,11 +106,17 @@ describe('snow', () => {
       vw: 10.8, // 3 m/s → km/h (latest non-null)
       vwMax: 36, // 10 m/s
       time: at(0),
+      type: 'SNOW_FLAT',
+      tssMax: null, // no surface sensor
+      taMax: -6, // 24 h before the newest row (at 0.5 h): the row at −24 h is out
+      gustMax: 36,
     });
     const b = r.stations[1];
     expect(b.hs).toBe(0); // negative sensor noise clamped
     expect(b.hs24).toBeNull();
     expect(b.vw).toBeNull();
+    expect(r.dailyDates).toBeUndefined(); // no daily snow given
+    expect(b.hn).toBeUndefined();
   });
 });
 

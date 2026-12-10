@@ -1,7 +1,7 @@
 'use client';
 
-import { ArrowUp, Heart, Snowflake } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { ArrowUp, ChevronDown, Heart, Snowflake } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   DIFFICULTY_BUCKETS,
   GAIN_BUCKETS,
@@ -10,8 +10,9 @@ import {
   type DifficultyBucket,
   type GainBucket,
 } from '@/lib/format';
-import { SNOW_STEPS, type SnowStep } from '@/lib/routes';
+import type { FreshStep, SnowStep, TourSnow } from '@/lib/routes';
 import type { DangerLevel, DangerSubdivision, RiskClass, TourIndexEntry } from '@/lib/types';
+import type { SnowDataStatus } from './SnowFilterSheet';
 import {
   Chip,
   DangerBadge,
@@ -33,9 +34,56 @@ export interface TourFilters {
   gain: GainBucket[];
   saved: boolean;
   snow: 0 | SnowStep; // minimum snow depth (cm) at the nearest SLF stations; 0 = off
+  fresh: 0 | FreshStep; // minimum new snow in 3 days (cm, SLF snow model at those stations); 0 = off
 }
 
-export const EMPTY_FILTERS: TourFilters = { favourable: false, difficulty: [], gain: [], saved: false, snow: 0 };
+export const EMPTY_FILTERS: TourFilters = { favourable: false, difficulty: [], gain: [], saved: false, snow: 0, fresh: 0 };
+
+export function hasSnowFilter(f: TourFilters): boolean {
+  return f.snow > 0 || f.fresh > 0;
+}
+
+export function hasFilter(f: TourFilters): boolean {
+  return f.favourable || f.saved || f.difficulty.length > 0 || f.gain.length > 0 || hasSnowFilter(f);
+}
+
+/** Text of the Snow chip while a snow filter is on: "60+ cm · 20+ new", "60+ cm", "20+ cm new"; "" when off. */
+export function snowChipSummary(f: Pick<TourFilters, 'snow' | 'fresh'>): string {
+  if (f.snow && f.fresh) return `${f.snow}+ cm · ${f.fresh}+ new`;
+  if (f.snow) return `${f.snow}+ cm`;
+  if (f.fresh) return `${f.fresh}+ cm new`;
+  return '';
+}
+
+/** Snow estimate of a list row: depth, and new snow in 3 days when it is at least 1 cm. */
+export interface RowSnow {
+  hs: number;
+  hn3: number | null;
+}
+
+/**
+ * A list row's snow from the tour's estimate: the depth, and the 3-day new snow only while SLF's daily new snow is
+ * current (dailySnowCurrent); out-of-date new snow is left out, never shown as current.
+ */
+export function rowSnowOf(s: Pick<TourSnow, 'hs' | 'hn3'> | null | undefined, dailyCurrent: boolean): RowSnow | null {
+  return s ? { hs: s.hs, hn3: dailyCurrent ? s.hn3 : null } : null;
+}
+
+/** Why the new-snow filter is off: SLF's daily new snow didn't load, or it is out of date (`stale`). */
+export function newSnowOffText(stale: boolean, depthOn: boolean): string {
+  const why = stale ? 'SLF’s new-snow data is out of date' : 'SLF’s new-snow data didn’t load';
+  return `${why}, so ${depthOn ? 'only the depth filter is on' : 'the new-snow filter is off'}.`;
+}
+
+/** "45 cm · +12 new" and its spoken form "Snow about 45 cm, 12 cm new in 3 days." */
+export function rowSnowText(s: RowSnow): { text: string; aria: string } {
+  const hs = Math.round(s.hs);
+  const hn = s.hn3 != null && Number.isFinite(s.hn3) && s.hn3 >= 1 ? Math.round(s.hn3) : null;
+  return {
+    text: `${hs} cm${hn != null ? ` · +${hn} new` : ''}`,
+    aria: `Snow about ${hs} cm${hn != null ? `, ${hn} cm new in 3 days` : ''}.`,
+  };
+}
 
 export interface Situation {
   level: DangerLevel;
@@ -47,7 +95,6 @@ export interface Situation {
 export interface ListItem {
   entry: TourIndexEntry;
   cls: RiskClass;
-  snow: number | null; // estimated snow depth (cm), null = unknown / not loaded
 }
 
 const PAGE = 40;
@@ -82,7 +129,10 @@ export default function TourListPanel({
   onSelect,
   onAbout,
   snowStatus,
+  newSnowStale,
+  rowSnow,
   onRetrySnow,
+  onOpenSnow,
 }: {
   situation: Situation | null;
   bulletinState: 'loading' | 'ok' | 'error';
@@ -101,9 +151,15 @@ export default function TourListPanel({
   onRetryIndex: () => void;
   onSelect: (t: TourIndexEntry) => void;
   onAbout: () => void;
-  /** Live SLF snow stations behind the snow filter (only loaded once the filter is used). */
-  snowStatus: 'idle' | 'loading' | 'ok' | 'error';
+  /** Live SLF snow data behind the snow filters and the row estimates. */
+  snowStatus: SnowDataStatus;
+  /** With `noNewSnow`: SLF's daily new snow loaded but is out of date (rather than missing). */
+  newSnowStale: boolean;
+  /** Snow estimate of a row (nearest SLF stations), null = no station near / not loaded. Called for shown rows only. */
+  rowSnow: (entry: TourIndexEntry) => RowSnow | null;
   onRetrySnow: () => void;
+  /** Open the snow filter sheet. */
+  onOpenSnow: () => void;
 }) {
   const [limit, setLimit] = useState(PAGE);
   const aboutHintId = useId();
@@ -116,8 +172,14 @@ export default function TourListPanel({
     const next = cur.includes(v as string) ? cur.filter((x) => x !== v) : [...cur, v as string];
     onFilters({ ...filters, [key]: next });
   };
-  const anyFilter =
-    filters.favourable || filters.saved || filters.difficulty.length > 0 || filters.gain.length > 0 || filters.snow > 0;
+  const anyFilter = hasFilter(filters);
+  const snowOn = hasSnowFilter(filters);
+  const snowSummary = snowChipSummary(filters);
+  // Snow is worked out for the rows on screen only, not for every tour in view.
+  const shown = useMemo(
+    () => items.slice(0, limit).map((it) => ({ ...it, snow: rowSnow(it.entry) })),
+    [items, limit, rowSnow],
+  );
 
   return (
     <div className="pb-2">
@@ -169,6 +231,23 @@ export default function TourListPanel({
           <span className="h-2 w-2 rounded-full bg-risk-green" aria-hidden />
           Favourable only
         </Chip>
+        {/* Opens the snow sheet: styled like a Chip, but a dialog opener rather than a toggle. */}
+        <button
+          type="button"
+          onClick={onOpenSnow}
+          aria-haspopup="dialog"
+          aria-label={snowSummary ? `Snow filters: ${snowSummary}` : 'Snow filters'}
+          className={cx(
+            "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full pl-3.5 pr-2.5 text-[13px] font-medium transition-colors duration-150 before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']",
+            snowOn
+              ? 'bg-slate-900 text-white'
+              : 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/[0.08] active:bg-slate-900/[0.12]',
+          )}
+        >
+          <Snowflake size={13} strokeWidth={2.4} aria-hidden />
+          <span className="tabular">{snowSummary || 'Snow'}</span>
+          <ChevronDown size={14} strokeWidth={2.4} className={snowOn ? 'text-white/70' : 'text-slate-500'} aria-hidden />
+        </button>
         <Chip active={filters.saved} onClick={() => onFilters({ ...filters, saved: !filters.saved })} label="Favorites only">
           <Heart size={14} strokeWidth={2.4} aria-hidden />
           Favorites
@@ -186,33 +265,24 @@ export default function TourListPanel({
             {g.label}
           </Chip>
         ))}
-        <span className="mx-0.5 w-px shrink-0 self-stretch bg-slate-900/10" aria-hidden />
-        {SNOW_STEPS.map((cm) => (
-          <Chip
-            key={cm}
-            active={filters.snow === cm}
-            onClick={() => onFilters({ ...filters, snow: filters.snow === cm ? 0 : cm })}
-            label={`Snow depth at least ${cm} cm`}
-          >
-            <Snowflake size={13} strokeWidth={2.4} aria-hidden />
-            {cm}+ cm
-          </Chip>
-        ))}
       </div>
-      {filters.snow > 0 && snowStatus !== 'ok' ? (
+      {snowOn && (snowStatus === 'error' || (snowStatus === 'noNewSnow' && filters.fresh > 0)) ? (
         <p className="flex flex-wrap items-center gap-x-1.5 px-5 pb-3 text-[13px] leading-snug text-slate-500">
-          {snowStatus === 'error' ? (
-            <>
-              <span>Snow depths didn’t load, so the snow filter is off.</span>
-              <RetryButton small onClick={onRetrySnow} />
-            </>
-          ) : (
-            'Loading snow depths from SLF stations…'
-          )}
+          <span>
+            {snowStatus === 'error'
+              ? 'Snow data didn’t load, so snow filters are off.'
+              : newSnowOffText(newSnowStale, filters.snow > 0)}
+          </span>
+          {snowStatus === 'error' ? <RetryButton small onClick={onRetrySnow} /> : null}
         </p>
-      ) : filters.snow > 0 ? (
+      ) : snowOn && (snowStatus === 'loading' || snowStatus === 'idle') ? (
+        <p className="flex flex-wrap items-center gap-x-1.5 px-5 pb-3 text-[13px] leading-snug text-slate-500">
+          <Spinner size={13} />
+          <span>Loading snow data from SLF…</span>
+        </p>
+      ) : snowOn ? (
         <p className="px-5 pb-3 text-[13px] leading-snug text-slate-500">
-          Snow depth measured now at the nearest SLF stations; tours without a station nearby are hidden.
+          Snow from the nearest SLF stations, an estimate. Tours without a station nearby are hidden.
         </p>
       ) : null}
 
@@ -263,13 +333,13 @@ export default function TourListPanel({
             </p>
           ) : (
             <ul className="animate-fade-in">
-              {items.slice(0, limit).map(({ entry, cls, snow }) => (
+              {shown.map(({ entry, cls, snow }) => (
                 <li key={entry.id}>
                   <button
                     type="button"
                     onClick={() => onSelect(entry)}
                     className="flex min-h-[64px] w-full items-center gap-3 px-5 py-2 text-left transition-colors hover:bg-slate-900/[0.03] active:bg-slate-900/[0.06]"
-                    aria-label={`${entry.n}, ${entry.el} m. ${cls === 'unknown' ? unknownLabel : riskLabel(cls)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.`}
+                    aria-label={`${entry.n}, ${entry.el} m. ${cls === 'unknown' ? unknownLabel : riskLabel(cls)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.${snow ? ` ${rowSnowText(snow).aria}` : ''}`}
                   >
                     <RiskMark cls={cls} size={28} title={cls === 'unknown' ? unknownLabel : undefined} />
                     <span className="min-w-0 flex-1">
@@ -281,10 +351,10 @@ export default function TourListPanel({
                         ) : null}
                       </span>
                       <span className="block truncate text-[13px] text-slate-500">
-                        {filters.snow > 0 && snow != null ? (
-                          <span className="mr-1.5 inline-flex items-center gap-0.5 font-medium text-sky-700">
+                        {snow ? (
+                          <span className="tabular mr-1.5 inline-flex items-center gap-0.5 font-medium text-sky-700">
                             <Snowflake size={12} strokeWidth={2.4} aria-hidden />
-                            {snow} cm
+                            {rowSnowText(snow).text}
                           </span>
                         ) : null}
                         {regionNames[entry.rg] || entry.r || ' '}
@@ -314,6 +384,13 @@ export default function TourListPanel({
                 Show more
               </button>
             </div>
+          ) : null}
+          {/* SLF data is CC BY: name the source wherever the rows show snow (the note above does while a filter is on). */}
+          {!snowOn && shown.some((it) => it.snow) ? (
+            <p className="flex items-center gap-1 px-5 pt-3 text-[12px] text-slate-500">
+              <Snowflake size={11} strokeWidth={2.4} className="text-sky-700" aria-hidden />
+              Snow from the nearest SLF stations, an estimate.
+            </p>
           ) : null}
         </>
       )}

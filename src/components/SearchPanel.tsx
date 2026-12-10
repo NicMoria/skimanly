@@ -1,17 +1,130 @@
 'use client';
 
-import { MapPin, Search, X } from 'lucide-react';
+import { ChevronDown, MapPin, Route, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { geocode, type PlaceResult, type PlaceSearch } from '@/lib/data';
-import { fmtM } from '@/lib/format';
-import { searchTours, type TourSearchIndex } from '@/lib/search';
+import { fmtKm, fmtM } from '@/lib/format';
+import {
+  searchSections,
+  searchTours,
+  type SectionGroup,
+  type SectionMember,
+  type SectionSearchIndex,
+  type TourSearchIndex,
+} from '@/lib/search';
 import type { RiskClass, TourIndexEntry } from '@/lib/types';
 import { RiskMark, Spinner, cx } from './ui';
 
-type Item = { kind: 'tour'; tour: TourIndexEntry } | { kind: 'place'; place: PlaceResult };
+/** Sections listed in an open group before "Show all N". */
+const GROUP_PAGE = 8;
+
+export type SearchItem =
+  | { kind: 'tour'; tour: TourIndexEntry }
+  | { kind: 'group'; group: SectionGroup; open: boolean }
+  // `nested`: a row inside an open group; otherwise a group of one, shown as its section directly
+  | { kind: 'section'; group: SectionGroup; member: SectionMember; nested: boolean }
+  | { kind: 'more'; group: SectionGroup }
+  | { kind: 'sectionsMap'; group: SectionGroup }
+  | { kind: 'place'; place: PlaceResult };
 
 /**
- * Search field + results (tours first, then places). Rendered in place of the search pill while open.
+ * The result rows in order (also the arrow-key order): tours, then each section group (a group of one as its section;
+ * an open group with its first GROUP_PAGE sections, "Show all N" and "Show all on map"), then places.
+ */
+export function searchItems(
+  tours: TourIndexEntry[],
+  groups: SectionGroup[],
+  places: PlaceResult[],
+  expanded: ReadonlySet<string>,
+  showAll: ReadonlySet<string>,
+): SearchItem[] {
+  const out: SearchItem[] = tours.map((tour) => ({ kind: 'tour' as const, tour }));
+  for (const group of groups) {
+    if (group.members.length === 1) {
+      out.push({ kind: 'section', group, member: group.members[0], nested: false });
+      continue;
+    }
+    const isOpen = expanded.has(group.name);
+    out.push({ kind: 'group', group, open: isOpen });
+    if (!isOpen) continue;
+    // One more row than a page is shown as is, not behind "Show all".
+    const all = showAll.has(group.name) || group.members.length <= GROUP_PAGE + 1;
+    for (const member of all ? group.members : group.members.slice(0, GROUP_PAGE))
+      out.push({ kind: 'section', group, member, nested: true });
+    if (!all) out.push({ kind: 'more', group });
+    out.push({ kind: 'sectionsMap', group });
+  }
+  for (const place of places) out.push({ kind: 'place', place });
+  return out;
+}
+
+/** Rows that keep search open when picked: a group header opens or closes, "Show all N" lists the rest. */
+export function keepsSearchOpen(it: SearchItem): boolean {
+  return it.kind === 'group' || it.kind === 'more';
+}
+
+/**
+ * Focus handling of a row that keeps search open: a click or tap never moves the focus onto it (the field keeps it, so
+ * arrows, Enter and Escape go on working), and it reports which pointer pressed it (see refocusAfterPick).
+ * Every other row closes search, so it needs none.
+ */
+export function rowFocusProps(it: SearchItem, onPointer: (pointerType: string) => void) {
+  if (!keepsSearchOpen(it)) return {};
+  return {
+    onPointerDown: (e: { pointerType: string }) => onPointer(e.pointerType),
+    onMouseDown: (e: { preventDefault: () => void }) => e.preventDefault(),
+  };
+}
+
+/**
+ * Put the focus back in the field after picking `it`? Yes for a row that keeps search open, picked with a mouse, pen or
+ * the keyboard. Not after a tap: focusing the field would pop the phone keyboard back up over the rows just opened.
+ */
+export function refocusAfterPick(it: SearchItem, pointerType: string): boolean {
+  return keepsSearchOpen(it) && pointerType !== 'touch';
+}
+
+/**
+ * What a key does anywhere in the open search panel (field, rows, close button): Escape closes search, the arrows move
+ * the highlighted row, Enter picks it, but only from the field (a focused button handles its own Enter).
+ */
+export function searchKeyAction(key: string, fromField: boolean): 'close' | 'down' | 'up' | 'pick' | null {
+  if (key === 'Escape') return 'close';
+  if (key === 'ArrowDown') return 'down';
+  if (key === 'ArrowUp') return 'up';
+  if (key === 'Enter' && fromField) return 'pick';
+  return null;
+}
+
+/** "Top 2940 m · 130 m up" */
+export function sectionLine(m: SectionMember): string {
+  return `Top ${fmtM(m.el)} · ${fmtM(m.g)} up`;
+}
+
+/** "0.4 km SW of the summit"; '' when unknown. */
+export function sectionWhere(m: SectionMember): string {
+  if (m.distKm === undefined || !Number.isFinite(m.distKm)) return '';
+  if (m.distKm < 0.05) return 'At the summit';
+  return `${fmtKm(m.distKm)} ${m.dir ?? ''} of the summit`.replace('  ', ' ');
+}
+
+/** "38 sections · 1820–3160 m" (range of the tops) */
+export function groupLine(g: SectionGroup): string {
+  const range = g.elMin === g.elMax ? fmtM(g.elMax) : `${Math.round(g.elMin)}–${fmtM(g.elMax)}`;
+  return `${g.members.length} sections · ${range}`;
+}
+
+function SectionIcon() {
+  return (
+    <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-600">
+      <Route size={13} strokeWidth={2.4} aria-hidden />
+    </span>
+  );
+}
+
+/**
+ * Search field + results: tours, then route sections (grouped by summit, never with a verdict), then places.
+ * Rendered in place of the search pill while open.
  */
 export default function SearchPanel({
   open,
@@ -19,9 +132,12 @@ export default function SearchPanel({
   onClose,
   index,
   indexLoading,
+  sectionIndex,
   ratings,
   regionNames,
   onPickTour,
+  onPickSection,
+  onShowSections,
   onPickPlace,
 }: {
   open: boolean;
@@ -29,9 +145,15 @@ export default function SearchPanel({
   onClose: () => void;
   index: TourSearchIndex | null;
   indexLoading: boolean;
+  /** Named network sections; null while loading or if they failed (then there are simply no section results). */
+  sectionIndex: SectionSearchIndex | null;
   ratings: Record<string, RiskClass>;
   regionNames: Record<string, string>;
   onPickTour: (t: TourIndexEntry) => void;
+  /** Open a section (`sn-…`); lat/lon = its top, for the map. */
+  onPickSection: (id: string, lat: number, lon: number) => void;
+  /** Show every section of a group on the map. */
+  onShowSections: (members: SectionMember[]) => void;
   onPickPlace: (p: PlaceResult) => void;
 }) {
   const [q, setQ] = useState('');
@@ -39,9 +161,15 @@ export default function SearchPanel({
   const [placesLoading, setPlacesLoading] = useState(false);
   const [placesFailed, setPlacesFailed] = useState<PlaceSearch['failed']>(null);
   const [active, setActive] = useState(0);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set());
   const inputRef = useRef<HTMLInputElement>(null);
+  const keyNav = useRef(false);
+  // Pointer type of the last press on a row that keeps search open ('' after a pick: keyboard).
+  const lastPointer = useRef('');
 
   const tours = useMemo(() => (index && q.trim() ? searchTours(index, q, 8) : []), [index, q]);
+  const groups = useMemo(() => (sectionIndex ? searchSections(sectionIndex, q, 3) : []), [sectionIndex, q]);
 
   useEffect(() => {
     const query = q.trim();
@@ -73,32 +201,59 @@ export default function SearchPanel({
     else setQ('');
   }, [open]);
 
-  const items: Item[] = useMemo(
-    () => [
-      ...tours.map((tour) => ({ kind: 'tour' as const, tour })),
-      ...places.map((place) => ({ kind: 'place' as const, place })),
-    ],
-    [tours, places],
+  const items = useMemo(
+    () => searchItems(tours, groups, places, expanded, showAll),
+    [tours, groups, places, expanded, showAll],
   );
 
-  useEffect(() => setActive(0), [q]);
+  useEffect(() => {
+    setActive(0);
+    setExpanded(new Set());
+    setShowAll(new Set());
+  }, [q]);
 
-  const pick = (it: Item) => {
+  // Keep the keyboard row in view (the list scrolls once a group is open).
+  useEffect(() => {
+    if (!keyNav.current) return;
+    keyNav.current = false;
+    document.getElementById(`sr-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  const toggle = (name: string) =>
+    setExpanded((s) => {
+      const next = new Set(s);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+
+  const focusField = () => inputRef.current?.focus({ preventScroll: true });
+
+  const pick = (it: SearchItem) => {
     if (it.kind === 'tour') onPickTour(it.tour);
+    else if (it.kind === 'group') toggle(it.group.name);
+    else if (it.kind === 'section') onPickSection(it.member.id, it.member.lat, it.member.lon);
+    else if (it.kind === 'more') setShowAll((s) => new Set(s).add(it.group.name));
+    else if (it.kind === 'sectionsMap') onShowSections(it.group.members);
     else onPickPlace(it.place);
+    // Search stays open: keep the keys working (Escape must still close it).
+    if (refocusAfterPick(it, lastPointer.current)) focusField();
+    lastPointer.current = '';
   };
 
+  // On the whole panel, not just the field: keys keep working wherever the focus is inside it.
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
+    const fromField = e.target === inputRef.current;
+    const action = searchKeyAction(e.key, fromField);
+    if (action === 'close') {
       e.preventDefault();
       onClose();
-    } else if (e.key === 'ArrowDown') {
+    } else if (action === 'down' || action === 'up') {
       e.preventDefault();
-      setActive((a) => Math.min(items.length - 1, a + 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActive((a) => Math.max(0, a - 1));
-    } else if (e.key === 'Enter' && items[active]) {
+      keyNav.current = true;
+      setActive((a) => Math.max(0, Math.min(items.length - 1, a + (action === 'down' ? 1 : -1))));
+      if (!fromField) focusField();
+    } else if (action === 'pick' && items[active]) {
       e.preventDefault();
       pick(items[active]);
     }
@@ -120,16 +275,134 @@ export default function SearchPanel({
 
   const query = q.trim();
   const listId = 'search-results';
+  const firstSection = items.findIndex((it) => it.kind === 'group' || it.kind === 'section');
+  const firstPlace = items.findIndex((it) => it.kind === 'place');
+  const header = (text: string) => (
+    <div className="px-4 pb-1 pt-3 text-[13px] font-medium text-slate-500" aria-hidden>
+      {text}
+    </div>
+  );
+  // Rows inside an open group are indented to the group's title (16 px + 22 px icon + 12 px gap).
+  const rowClass = (i: number, minH: string, indent = false, extra?: string) =>
+    cx(
+      `flex ${minH} w-full items-center gap-3 py-2 pr-4 text-left`,
+      indent ? 'pl-[50px]' : 'pl-4',
+      i === active && 'bg-slate-900/[0.05]',
+      extra,
+    );
+
+  const row = (it: SearchItem, i: number) => {
+    const common = {
+      type: 'button' as const,
+      onClick: () => pick(it),
+      onMouseEnter: () => setActive(i),
+      ...rowFocusProps(it, (p) => (lastPointer.current = p)),
+    };
+    switch (it.kind) {
+      case 'tour':
+        return (
+          <button {...common} className={rowClass(i, 'min-h-[52px]')}>
+            <RiskMark cls={ratings[it.tour.id] ?? 'unknown'} size={22} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-medium text-slate-900">
+                {it.tour.n} <span className="font-normal text-slate-500 tabular">{fmtM(it.tour.el)}</span>
+              </span>
+              <span className="block truncate text-[13px] text-slate-500">
+                {[it.tour.r, regionNames[it.tour.rg]].filter(Boolean).join(', ')}
+              </span>
+            </span>
+            {it.tour.d ? <span className="text-[13px] font-medium text-slate-600">{it.tour.d}</span> : null}
+          </button>
+        );
+      case 'group':
+        return (
+          <button {...common} aria-expanded={it.open} className={rowClass(i, 'min-h-[52px]')}>
+            <SectionIcon />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-medium text-slate-900">Route near {it.group.name}</span>
+              <span className="block truncate text-[13px] text-slate-500 tabular">{groupLine(it.group)}</span>
+            </span>
+            <ChevronDown
+              size={18}
+              className={cx('shrink-0 text-slate-400 transition-transform', it.open && 'rotate-180')}
+              aria-hidden
+            />
+          </button>
+        );
+      case 'section': {
+        const where = sectionWhere(it.member);
+        if (it.nested)
+          return (
+            <button {...common} className={rowClass(i, 'min-h-[48px]', true)}>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] text-slate-900 tabular">{sectionLine(it.member)}</span>
+                {where ? <span className="block truncate text-[13px] text-slate-500 tabular">{where}</span> : null}
+              </span>
+            </button>
+          );
+        return (
+          <button {...common} className={rowClass(i, 'min-h-[52px]')}>
+            <SectionIcon />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-medium text-slate-900">Route near {it.group.name}</span>
+              <span className="block text-[13px] leading-snug text-slate-500 tabular">
+                {sectionLine(it.member)}
+                {where ? ` · ${where}` : ''}
+              </span>
+            </span>
+          </button>
+        );
+      }
+      case 'more':
+        return (
+          <button {...common} className={rowClass(i, 'min-h-[44px]', true, 'text-[14px] font-medium text-sky-700')}>
+            Show all {it.group.members.length}
+          </button>
+        );
+      case 'sectionsMap':
+        return (
+          <button {...common} className={rowClass(i, 'min-h-[44px]', true, 'text-[14px] font-medium text-sky-700')}>
+            <MapPin size={15} strokeWidth={2.4} className="-ml-0.5 shrink-0" aria-hidden />
+            Show all on map
+          </button>
+        );
+      case 'place':
+        return (
+          <button {...common} className={rowClass(i, 'min-h-[48px]')}>
+            <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-600">
+              <MapPin size={13} strokeWidth={2.4} aria-hidden />
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[15px] text-slate-900">{it.place.label}</span>
+          </button>
+        );
+    }
+  };
+
+  const key = (it: SearchItem, i: number) => {
+    switch (it.kind) {
+      case 'tour':
+        return `t${it.tour.id}`;
+      case 'group':
+        return `g${it.group.name}`;
+      case 'section':
+        return `s${it.member.id}`;
+      case 'more':
+        return `m${it.group.name}`;
+      case 'sectionsMap':
+        return `v${it.group.name}`;
+      case 'place':
+        return `p${i}`;
+    }
+  };
 
   return (
-    <div className="relative min-w-0 flex-1">
+    <div className="relative min-w-0 flex-1" onKeyDown={onKeyDown}>
       <div className="glass flex h-12 items-center gap-2 rounded-full pl-4 pr-1.5">
         <Search size={19} strokeWidth={2.2} className="shrink-0 text-slate-500" aria-hidden />
         <input
           ref={inputRef}
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          onKeyDown={onKeyDown}
           placeholder="Peak, route or place"
           className="h-full min-w-0 flex-1 bg-transparent text-[16px] text-slate-900 outline-none placeholder:text-slate-400 focus-visible:outline-none"
           role="combobox"
@@ -161,54 +434,23 @@ export default function SearchPanel({
                 Tours
               </li>
             ) : null}
-            {items.map((it, i) =>
-              it.kind === 'tour' ? (
-                <li key={`t${it.tour.id}`} role="option" id={`sr-${i}`} aria-selected={i === active}>
-                  <button
-                    type="button"
-                    onClick={() => pick(it)}
-                    onMouseEnter={() => setActive(i)}
-                    className={cx(
-                      'flex min-h-[52px] w-full items-center gap-3 px-4 py-2 text-left',
-                      i === active && 'bg-slate-900/[0.05]',
-                    )}
-                  >
-                    <RiskMark cls={ratings[it.tour.id] ?? 'unknown'} size={22} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-medium text-slate-900">
-                        {it.tour.n} <span className="font-normal text-slate-500 tabular">{fmtM(it.tour.el)}</span>
-                      </span>
-                      <span className="block truncate text-[13px] text-slate-500">
-                        {[it.tour.r, regionNames[it.tour.rg]].filter(Boolean).join(', ')}
-                      </span>
-                    </span>
-                    {it.tour.d ? <span className="text-[13px] font-medium text-slate-600">{it.tour.d}</span> : null}
-                  </button>
-                </li>
-              ) : (
-                <li key={`p${i}`} role="option" id={`sr-${i}`} aria-selected={i === active}>
-                  {i === tours.length ? (
-                    <div className="px-4 pb-1 pt-3 text-[13px] font-medium text-slate-500" aria-hidden>
-                      Places
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => pick(it)}
-                    onMouseEnter={() => setActive(i)}
-                    className={cx(
-                      'flex min-h-[48px] w-full items-center gap-3 px-4 py-2 text-left',
-                      i === active && 'bg-slate-900/[0.05]',
-                    )}
-                  >
-                    <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-600">
-                      <MapPin size={13} strokeWidth={2.4} aria-hidden />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[15px] text-slate-900">{it.place.label}</span>
-                  </button>
-                </li>
-              ),
-            )}
+            {items.map((it, i) => (
+              <li
+                key={key(it, i)}
+                role="option"
+                id={`sr-${i}`}
+                aria-selected={i === active}
+                aria-label={
+                  it.kind === 'section' && it.nested
+                    ? [`Route near ${it.group.name}`, sectionLine(it.member), sectionWhere(it.member)].filter(Boolean).join(', ')
+                    : undefined
+                }
+              >
+                {i === firstSection ? header('Route sections') : null}
+                {i === firstPlace ? header('Places') : null}
+                {row(it, i)}
+              </li>
+            ))}
           </ul>
           {items.length === 0 && !placesLoading ? (
             <p className="px-4 py-3 text-[14px] text-slate-500">

@@ -16,10 +16,11 @@ run time
   /api/ratings  (server: rateTour on every tour of src/data/tours-index.full.json → verdict per tour id,
                  same bulletin publication as /api/bulletin) → list + map colours
   tap a tour → load tours/{id}.json → rateTrack (browser) → coloured route, profile, reasons
-  /api/snow     (SLF IMIS stations → SnowReport; also drives the snow-depth filter)
-  /api/weather  (Open-Meteo at summit → WeatherForecast; only for tour summits from the index and the tops of
-                 network sections (src/data/section-summits.json), ~4,400 upstream keys, plus a per-IP limit on
-                 upstream calls)
+  /api/snow     (SLF IMIS stations + daily new snow → SnowReport; snow per tour (estimateSnow) for the list rows,
+                 the snow filters and the detail view, station flags)
+  /api/weather  (Open-Meteo at summit → WeatherForecast, 7 days from today plus the 3 past days (`past`); only for
+                 tour summits from the index and the tops of network sections (src/data/section-summits.json),
+                 ~4,400 upstream keys, plus a per-IP limit on upstream calls)
   /api/guide    (Claude briefing; OFF unless GUIDE_ENABLED=1 and ANTHROPIC_API_KEY are set)
 ```
 The browser only gets the slim index (`public/data/tours-index.json`, no terrain fingerprint `f`, no crossed
@@ -27,10 +28,10 @@ regions `rr`); the full index stays on the server. While `/api/ratings` and `/ap
 publication time, list and map verdicts show as unknown ("Updating…"), never as a stale green.
 
 ## Build pipeline and data contract (`scripts/build-tours.mjs`)
-Run `npm run build:tours` from the project root (cached under `scripts/.cache`, resumable with `--max-minutes=N`: exit code 75 = time budget used up, run it again). Writes `public/data/tours-index.json` (public, slim), `src/data/tours-index.full.json` (server only), `public/data/tours/{id}.json` (tours `st-<fid>` and network sections `sn-<fid>`), `public/data/tour-lines.json`, `src/data/section-summits.json` (server only), `public/data/regions.geojson`, all from one build. `npm run build:lines` only re-simplifies `tour-lines.json` (and rewrites `section-summits.json` from its sections) from the committed detail files.
+Run `npm run build:tours` from the project root (cached under `scripts/.cache`, resumable with `--max-minutes=N`: exit code 75 = time budget used up, run it again). Writes `public/data/tours-index.json` (public, slim), `src/data/tours-index.full.json` (server only), `public/data/tours/{id}.json` (tours `st-<fid>` and network sections `sn-<fid>`), `public/data/tour-lines.json`, `src/data/section-summits.json` (server only), `public/data/sections-search.json`, `public/data/regions.geojson`, all from one build. `npm run build:lines` only re-simplifies `tour-lines.json` (and rewrites `section-summits.json` and `sections-search.json` from its sections) from the committed detail files.
 - **Region indexes never move** (`regionOrder`): every `ri`, fingerprint and `rr` regionIdx in every file indexes the one `regions` list, and a phone keeps the index it loaded for the whole session while it fetches detail files of a newer deploy. So the build reads the `regions` list of the `tours-index.json` it replaces (before writing anything; a dev run into a fresh `--out` reads `public/data`'s) and keeps it exactly as it is (also regions nothing uses any more), then appends region ids new to this build, sorted among themselves. A previous index that does not parse stops the build. `regionNames` covers every listed region (a region without a current name keeps the previous build's). `validate()` accepts unused regions and checks names, unique ids, and that the previous list stays in place.
-- **Network sections** (`sn-<smallest fid>`): the swisstopo lines without route info (no `target_name`) that are not listed as unnamed tours — connectors and side variants. Their ends are snapped within 25 m (single linkage) and lines are chained only through nodes where exactly two ends meet, so a section runs between junctions / free ends (or round a loop) and no gap wider than 25 m is bridged; lines shorter than 25 m are left out. A chain is kept when it is ≥ 150 m long, inside the SLF regions (≥ half of its samples and its top, as for unnamed tours) and not already shown by an index tour (< 80 % of its samples within 60 m of any tour's track). Sections go through the same terrain steps as tours (DEM, orientation low end → high end / inner top, regions, slope classes, aspect, wildlife zones, stations; no summit spur); one that fails a step, including the wildlife lookup, is dropped. Name without lookups: `Route near <nearest SAC target name within 8 km of the top>`, else `Ski route section`; no route text, grade, time or SAC link (an empty grade means no grade cap in the risk engine). Sections are **not tours**: they are never in `tours-index.json`, the full index or `/api/ratings`; their entries (public entry fields + `x: 1`, no `f` / `rr`) live in `tour-lines.json`, and the detail view rates them from the track like a tour. The shared `regions` list includes the regions sections cross (appended, see above), so every `ri` / regionIdx in every file indexes the same list. Their tops (`[lat, lon, el]` of every section entry, same rounding, same order) go to `src/data/section-summits.json` (`{ v: 1, generatedAt, points }`, written atomically with the same `generatedAt` as `tour-lines.json`): `/api/weather` serves those points next to the tour summits, still only known points. The swisstopo fids of each section (in track direction) are a build record in `scripts/.cache/sections-fids.json`, which `--validate-only` never touches (it also keeps the last build's stats in `build-report.json`). The steep-aspect counts of sections are reported apart from the tours'. `--no-sections` skips them (then `tour-lines.json` holds the tours only).
-- **Map lines** (`tour-lines.json`, contract `TourLinesFile`): `{ v: 1, generatedAt, lines: [id, encoded polyline][], sections }` — every tour, then every section, simplified (Douglas–Peucker ~10 m, Google polyline 1e-5°, `scripts/lines.mjs`). `validate()` checks one line per tour and section (≥ 2 points, between the track's ends), section ids `sn-` and not in the index, every section detail file with the same checks as a tour's, and that `section-summits.json` matches the sections.
+- **Network sections** (`sn-<smallest fid>`): the swisstopo lines without route info (no `target_name`) that are not listed as unnamed tours — connectors and side variants. Their ends are snapped within 25 m (single linkage) and lines are chained only through nodes where exactly two ends meet, so a section runs between junctions / free ends (or round a loop) and no gap wider than 25 m is bridged; lines shorter than 25 m are left out. A chain is kept when it is ≥ 150 m long, inside the SLF regions (≥ half of its samples and its top, as for unnamed tours) and not already shown by an index tour (< 80 % of its samples within 60 m of any tour's track). Sections go through the same terrain steps as tours (DEM, orientation low end → high end / inner top, regions, slope classes, aspect, wildlife zones, stations; no summit spur); one that fails a step, including the wildlife lookup, is dropped. Name without lookups: `Route near <nearest SAC target name within 8 km of the top>`, else `Ski route section`; no route text, grade, time or SAC link (an empty grade means no grade cap in the risk engine). Sections are **not tours**: they are never in `tours-index.json`, the full index or `/api/ratings`; their entries (public entry fields + `x: 1`, no `f` / `rr`) live in `tour-lines.json`, and the detail view rates them from the track like a tour. The shared `regions` list includes the regions sections cross (appended, see above), so every `ri` / regionIdx in every file indexes the same list. Their tops (`[lat, lon, el]` of every section entry, same rounding, same order) go to `src/data/section-summits.json` (`{ v: 1, generatedAt, points }`, written atomically with the same `generatedAt` as `tour-lines.json`): `/api/weather` serves those points next to the tour summits, still only known points. The sections named `Route near <summit>` also go to `public/data/sections-search.json` (contract `SectionSearchFile`: `{ v: 1, generatedAt, names, s }`, `names` = the summit names, rows `[n, nameIdx, lat, lon, el, lo, g]` for id `sn-<n>`, values as in the entry; same `generatedAt` as `tour-lines.json`, written atomically by both scripts; `Ski route section` is left out, there is nothing to search it by). The swisstopo fids of each section (in track direction) are a build record in `scripts/.cache/sections-fids.json`, which `--validate-only` never touches (it also keeps the last build's stats in `build-report.json`). The steep-aspect counts of sections are reported apart from the tours'. `--no-sections` skips them (then `tour-lines.json` holds the tours only).
+- **Map lines** (`tour-lines.json`, contract `TourLinesFile`): `{ v: 1, generatedAt, lines: [id, encoded polyline][], sections }` — every tour, then every section, simplified (Douglas–Peucker ~10 m, Google polyline 1e-5°, `scripts/lines.mjs`). `validate()` checks one line per tour and section (≥ 2 points, between the track's ends), section ids `sn-` and not in the index, every section detail file with the same checks as a tour's, and that `section-summits.json` matches the sections and `sections-search.json` holds exactly the `Route near` sections (same ids and values, valid name indexes, same `generatedAt`).
 - **Dev runs**: `--limit=N` / `--only=st-1,st-2` need `--out=<scratch dir>` outside `public/data` and `src` (the script refuses otherwise, also for another spelling of the same folder such as `Public/Data` on macOS or a symlink, and for a `--limit` that is not a whole number > 0). A limited run writes a partial set and prunes detail files, so it must never touch the real outputs. It still runs every stage that decides which tours exist (DEM, summit spurs, start places, orientation, unnamed-tour filters and names) on all routes, so which lines are sections, what covers them and what names them are those of a full build, and a chosen tour or section (`--only=sn-…`) comes out as in a full build; only slope classes, aspect, wildlife zones, stations and the output are limited (on a cold cache that means the DEM tiles and lookups of every route first).
 - **Slope tile cache**: opened slope tiles are cached; one computed while a neighbour tile was not downloaded yet is edge-clamped there, so every slope download drops the cached opened tiles next to each newly downloaded tile (the sections' download after the tours' pass) and they are recomputed.
 - **Track chaining**: multi-part SAC lines are chained greedily by nearest ends from the longest part. A part that joins the inside of the chain (Y-shaped route) is kept as a branch. If a branch climbs clearly higher than the track and closer to `target_altitude` (≥ 50 m; ≥ 100 m without a target), it is the summit spur. It is attached out and back at its junction (or extends the track at an end), so no terrain is dropped and the summit is a track sample.
@@ -90,10 +91,17 @@ finger-wide transparent hit layer. It replaces the `ch.swisstopo-karto.skitouren
 A tap opens the line's route; several lines under the finger open a "Routes here" picker (tours first). The file
 loads once the route layer is on and the map is zoomed in past 9.5 (or a section is opened), and goes to the map
 worker in batches of 400 lines while the page is idle. Sections (`x: 1`, id `sn-…`) open and are rated from their
-track like tours, but never appear in the list, search, clusters or `/api/ratings`. A section is only a piece of a
-route, so it is **never shown as Favourable** (`src/lib/section.ts`): only its own terrain is rated, not the way to
-and from it. A green section shows "No verdict — only this section is rated"; orange and red stay (its own terrain
-already makes the outing at least that bad).
+track like tours, but never appear in the list, clusters or `/api/ratings`. Search lists them after the tours
+(`src/lib/search.ts`, data from `sections-search.json`, loaded once search is used): up to 3 groups per query, one per
+summit name (`Route near X`, every query word must match X, at least 3 characters), with no verdict mark; each member
+shows its distance and direction from its own nearest index tour named X within 8.5 km (an SAC route, i.e. one with
+an SAC grade or time, first: the build named the section after one; else any tour of that name; else none) and the
+members are sorted by it, unknown last. A group header and "Show all N" keep the focus in the search field, and the
+keys (arrows, Enter, Escape) work anywhere in the panel. Picking a section opens it like a
+tapped line and centres the map on its top; "Show all on map" turns the route lines on and frames the group. A
+section is only a piece of a route, so it is **never shown as Favourable** (`src/lib/section.ts`): only its own
+terrain is rated, not the way to and from it. A green section shows "No verdict — only this section is rated";
+orange and red stay (its own terrain already makes the outing at least that bad).
 
 ## Your version of a tour (`src/lib/trim.ts`) and favourites (`src/lib/favorites.ts`)
 A cut = where you turn around (`b`, metres along the track); your route always starts at the tour's start. There is
@@ -109,9 +117,89 @@ your turnaround; GPX exports your part, its end labelled "Turn around (… m)" w
 Tile URL: `https://wmts.geo.admin.ch/1.0.0/{layer}/default/current/3857/{z}/{x}/{y}.{fmt}` (CORS ok, no key, attribution "© swisstopo").
 3D terrain: raster-dem `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`, encoding `terrarium`, maxzoom 15 (attribution "Terrain: Mapzen / AWS Open Data").
 
+## Snow (`src/lib/routes.ts`, `src/lib/conditions.ts`, `src/lib/powder.ts`)
+Live snow data never changes a verdict. It is shown next to it, in sky and slate, never in the verdict colours.
+- **`/api/snow` → `SnowReport`** (`src/lib/server/snow.ts`): every IMIS station that measures snow depth, with `hs`
+  (depth now), `hs24` (depth change over 24 h), `ta`, `vw`, `vwMax`, `time` (latest measurement), `type`
+  (`SNOW_FLAT` flat field, `SNOW_SLOPE` on a slope, `FLOWCAPT`) and the 24 h maxima `taMax`, `gustMax` (km/h) and
+  `tssMax` (snow-surface temperature, clamped to ≤ 0; null without a sensor or under 5 cm of snow). New snow per day
+  comes from SLF's daily snow (`/imis/daily-snow?period_in_days=7`, `HN_1D` of the SNOWPACK model at the station):
+  `hn[i]` is the 24 h to ≈07:00 local of `dailyDates[i]` (7 consecutive dates, oldest first, ending at the newest date
+  SLF returns; a date SLF skipped is null). SLF reports under 2 cm as 0; null is "no value" and is never read as 0.
+  The daily snow is optional: if it fails the report has no `dailyDates` / `hn` and still loads, but is kept only
+  60 s (server memo, and `CACHE_SHORT` at the CDN instead of `CACHE_LIVE`) so the daily fetch is soon retried; it
+  never gives way to an older full report (the report memo is emptied).
+- **`WeatherForecast.past`** (`src/lib/server/weather.ts`, Open-Meteo `past_days=3`): the 72 model hours before today
+  00:00 (Europe/Zurich) at the same point and elevation (temperature, gusts, freezing level, snowfall, precipitation,
+  sunshine). `days[0]` and `hourly` still start today; `hourly` gains `precip` and `sun`, each only when it has values
+  for ≥ 90 % of the hours from today (Open-Meteo sends a variable it can't give as nulls). `past` is left out unless
+  each of its six series has a value for every past hour and every hour of today up to 3 h after now (the hour in
+  progress plus cache time), and `hourly` has `precip` and `sun`, so a filled gap never reads as "no rain", "no sun"
+  or "little wind". The client refetches a snow report without daily snow after 2 min.
+- **One estimate everywhere** (`estimateSnow`): the list rows, the snow filters and the detail view all use it, so
+  their numbers agree. Flat-field stations only (no `SNOW_SLOPE`), within 25 km of the start–summit midpoint, with a
+  depth no older than 36 h, ranked by distance + |station − mean route elevation| / 100 (100 m ≈ 1 km). Depth and new
+  snow (`hn1` last day, `hn3` 3 days, `hn7` 7 days; a sum is null if any day is null) are the mean of the best 2;
+  `hnMax3` is the highest 3-day sum of up to 3 stations (for warnings). null = no station in reach. The app works it
+  out once per tour, report and hour (a resume within the hour keeps them; at the next hour stations older than
+  36 h drop out), when first needed: the list rows on screen (`rowSnow`, not every tour in view), every tour while a
+  snow filter is on, and the open tour.
+- **List**: rows show "❄ 45 cm · +12 new" (3-day new snow, from 1 cm) once the report is in; sorting stays verdict
+  first. The Snow chip (second in the row) opens `SnowFilterSheet`: depth 30/60/100 cm and new snow in 3 days
+  10/20/40 cm. While one is on, tours without a station in reach are hidden; until the report is in (or if it fails)
+  the filters are not applied, and the new-snow filter is off without SLF's daily snow. SLF's daily snow whose last
+  date is more than a day before today (Europe/Zurich, `dailySnowCurrent`, the same rule as `powderEstimate`) counts
+  as missing: the rows show the depth only and the new-snow filter is off. The list and the sheet say which (didn't
+  load / out of date).
+- **Detail** ("Snow on this tour"): the estimate (depth, the stations' elevations, new snow 24 h / 3 / 7 days "to
+  07:00"), the station flags, the snow-quality estimate, the forecast new snow at the top for tomorrow and the next
+  3 days, and the stations. Flags and the guide's `snow` use the route file's build-time `stations` (nearest first)
+  **plus** the estimate's stations (deduplicated), so no tour loses a station warning. A station row's "in 24 h" is
+  the higher of `hs24` and the last `hn`, as in the flags (a model day to 07:00 never hides a larger measured rise).
+  The estimate's new snow keeps its dated caption ("to 07:00 Tue") even when SLF's data is old. Measured values are
+  for now, whatever day is picked; the section says so on another day.
+- **Station flags** (`snowFlags`): new snow in 24 h = the higher of `hs24` and the last `hn`; a 3-day flag (sum of a
+  station's last 3 `hn`, nulls left out as a lower bound) when it is more severe; 20 cm orange, 40 cm red. Wind = the
+  higher of `vwMax` and `gustMax`. Thin snow (< 30 cm) from the lowest of the flat-field stations and the nearest
+  station with a depth, whatever its type (other slope stations don't count; all stations when no flat-field one has a
+  depth). Data older than 36 h is ignored.
+- **Forecast new snow** (`forecastNewSnowCm`): Open-Meteo's snowfall uses a fixed 0.7 cm per mm of water and
+  under-reads cold new snow 1.4–4× against SLF. The water is converted back with a temperature-dependent density
+  (Hedstrom & Pomeroy 1998, day mean of tMin/tMax clamped to −20…2 °C), never below the model's own figure. It feeds
+  the weather flags (20 / 40 cm), the weather "New snow" stat ("≈") and the forecast line of the snow section.
+- **Snow quality** (`powderEstimate`, "is it still powder?"): `likely`, `maybe`, `unlikely`, `none` or `unknown`
+  from the estimate's new snow and the model's hours since the last snowfall at the summit (`recentWeather(forecast,
+  now, snow)` on `past` + today so far, including the hour in progress: sums are labelled with their hour's end). The
+  window is anchored to SLF: the snowfall is the model's snowfalls ≥ 1 cm that overlap SLF's storm (its days ≥ 2 cm,
+  from 07:00 the day before its first day, 6 h slack) — else its last one ≥ 1 cm; "since it snowed" starts at the
+  earlier of that snowfall's end + 1 h and 07:00 of SLF's last ≥ 5 cm day; gusts count from the earlier of its start
+  and the storm's start; rain, warmth, freezing level and sun count from the storm's start wherever less than 10
+  model-cm (≈ 15–40 cm measured) fell after the hour — only model snow up to SLF's storm end buries, since SLF saw
+  under 5 cm a day after it — so a warm or rainy tail counts and a later flurry hides nothing. Rain or +1 °C before
+  the storm's start under less than that is a crust under the new snow (maybe, unless SLF has ≥ 20 cm on it). The
+  window is incomplete (maybe) when its hours don't reach back to 07:00 the day before SLF's last snow day or end
+  more than 2 h before now. Unknown without new-snow data or when SLF's daily data is more than a day old. None when no
+  day had ≥ 5 cm (mean of the 2 stations) in the last 6 days and the last 3 days add up to under 5 cm (else maybe,
+  "only ≈N cm") — unless snow may have fallen that SLF's daily figures (24 h to ≈07:00 of their newest day, which is
+  yesterday until SLF publishes today's) don't show yet: the model has ≥ 2 cm after 07:00 of SLF's newest day, a
+  station's depth rose ≥ 5 cm in 24 h, or no model history covers the hours since then up to now. Then unknown ("check again after 07:00" before 07:00): Open-Meteo may
+  withhold "no snow", never support it. Otherwise every doubt caps the result, and
+  `unlikely` beats `maybe`: unlikely after ≥ 1 mm of rain, +1 °C at the top, a snow surface reaching −0.5 °C at a
+  station at most 300 m below the summit, model gusts ≥ 70 km/h, or spring sun (Apr–Oct, ≥ 2 h); maybe when the
+  freezing level reached the route, a lower station's surface got moist, model gusts ≥ 45 km/h, station gusts
+  ≥ 50 km/h, sun on the snow (Nov–Jan ≥ 3 h and ≥ −4 °C, Feb ≥ 3 h and ≥ −10 °C, Mar ≥ 2 h), the snow is ≥ 3 days old,
+  the storm total is under 10 cm or unknown, there is no weather history, or snow may have fallen that SLF hasn't
+  counted yet (≥ 2 model-cm after its newest day ended; while SLF is a day behind also a ≥ 5 cm depth rise or no
+  model history for those hours). `likely` needs every input and no doubt.
+  It **never feeds the verdict**, never sorts, and the best powder comes with the most danger: the UI always adds
+  "Snow quality estimate, not a safety check. New snow and wind make avalanches more likely.", it waits for the
+  verdict, and on a Not today tour, one without a verdict (sections included), or one whose own data is red — a red
+  station or weather flag, or ≥ 40 cm of new snow in the estimate's `hn1`, `hn3` or `hnMax3` (`powderCaution`) — it
+  never says powder (likely/maybe become "New snow — ≈N cm in the last days raises avalanche danger today").
+
 ## External APIs (all keyless)
 - SLF bulletin: `https://aws.slf.ch/api/bulletin/caaml/{lang}/json` (≈2.4 MB, 130+ bulletins, CAAML v6 JSON; region ids `CH-1243`).
-- SLF IMIS: `https://measurement-api.slf.ch/public/api/imis/stations` (206 stations) and `/imis/measurements` (last 24 h, all stations, ≈3.3 MB; fields HS, TA_30MIN_MEAN, VW_30MIN_MEAN, VW_30MIN_MAX …). The old `/station?type=snow` endpoint is gone (404).
-- Open-Meteo: `https://api.open-meteo.com/v1/forecast` (supports `elevation=` downscaling).
+- SLF IMIS: `https://measurement-api.slf.ch/public/api/imis/stations` (206 stations), `/imis/measurements` (last 24 h, all stations, ≈3.3 MB; fields HS, TA_30MIN_MEAN, VW_30MIN_MEAN, VW_30MIN_MAX, TSS_30MIN_MEAN …) and `/imis/daily-snow?period_in_days=7` (HS and HN_1D per station and day). The old `/station?type=snow` endpoint is gone (404). SLF data is CC BY 4.0: every place that shows it names SLF.
+- Open-Meteo: `https://api.open-meteo.com/v1/forecast` (supports `elevation=` downscaling; `past_days=3`, hourly `precipitation` and `sunshine_duration` for the snow-quality estimate).
 - GeoAdmin search: `https://api3.geo.admin.ch/rest/services/ech/SearchServer`.
 Note: Next.js' fetch data cache refuses items > 2 MB → fetch big upstream payloads with `cache: 'no-store'` and cache OUR compact response at the CDN with `Cache-Control: public, s-maxage=…, stale-while-revalidate=…`.

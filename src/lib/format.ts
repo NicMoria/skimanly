@@ -5,6 +5,21 @@
 
 export const ZURICH = 'Europe/Zurich';
 
+/** 'YYYY-MM-DDTHH:mm' of `now` (ms) in Europe/Zurich, as Open-Meteo's local hourly times. */
+export function zurichLocalTime(now: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: ZURICH,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(now));
+  const g = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return `${g('year')}-${g('month')}-${g('day')}T${g('hour')}:${g('minute')}`;
+}
+
 /** YYYY-MM-DD of `d` in Europe/Zurich. */
 export function zurichDate(d: Date = new Date()): string {
   // en-CA formats as YYYY-MM-DD

@@ -1,7 +1,9 @@
 /**
  * Open-Meteo → WeatherForecast (src/lib/types.ts).
  * Pure helpers (query parsing + response mapping) are exported for tests; `getForecast` does the I/O.
+ * The request includes `past_days=3`: those model hours go to `past`, so `days` / `hourly` still start today.
  */
+import { zurichDate, zurichLocalTime } from '@/lib/format';
 import type { DayWeather, WeatherForecast } from '@/lib/types';
 import { fetchJson, parseNum, round } from './http';
 import { Memo } from './memo';
@@ -54,7 +56,12 @@ const HOURLY = [
   'snowfall',
   'cloud_cover',
   'weather_code',
+  'precipitation', // mm water in the preceding hour
+  'sunshine_duration', // s in the preceding hour
 ] as const;
+
+/** Days of model history before today (→ WeatherForecast.past). */
+export const PAST_DAYS = 3;
 
 export function openMeteoUrl(q: WeatherQuery): string {
   const u = new URL('https://api.open-meteo.com/v1/forecast');
@@ -63,6 +70,7 @@ export function openMeteoUrl(q: WeatherQuery): string {
   if (q.elevation != null) u.searchParams.set('elevation', String(q.elevation));
   u.searchParams.set('timezone', 'Europe/Zurich');
   u.searchParams.set('forecast_days', '7');
+  u.searchParams.set('past_days', String(PAST_DAYS));
   u.searchParams.set('wind_speed_unit', 'kmh');
   u.searchParams.set('daily', DAILY.join(','));
   u.searchParams.set('hourly', HOURLY.join(','));
@@ -100,21 +108,107 @@ function zeroFill(series: Series, n: number, digits = 1): number[] {
   return out;
 }
 
+/**
+ * Share of hours a series must have a finite value for before it is used where a gap filled with 0 would read as
+ * "calm", "dry" or "no sun". Open-Meteo sends a variable it can't give as an array of nulls.
+ */
+export const MIN_FINITE_SHARE = 0.9;
+
+/** True when `series[from..to)` has a finite number for at least MIN_FINITE_SHARE of the hours (false when empty). */
+function mostlyFinite(series: Series, from: number, to: number): boolean {
+  if (!series || to <= from) return false;
+  let ok = 0;
+  for (let i = from; i < to; i++) {
+    const v = series[i];
+    if (typeof v === 'number' && Number.isFinite(v)) ok++;
+  }
+  return ok >= MIN_FINITE_SHARE * (to - from);
+}
+
+/** True when every value of `series[from..to)` is a finite number (false when empty). */
+function allFinite(series: Series, from: number, to: number): boolean {
+  if (!series || to <= from) return false;
+  for (let i = from; i < to; i++) {
+    const v = series[i];
+    if (!(typeof v === 'number' && Number.isFinite(v))) return false;
+  }
+  return true;
+}
+
+/**
+ * The series `past` is built from. Each needs a value for every past hour and every hour of today up to
+ * PAST_HORIZON_H after now (the hour in progress, plus the time the forecast may sit in a cache before it is read): a
+ * filled gap there could hide the gust peak, the warm hour or the rain the powder estimate looks for.
+ */
+export const PAST_HORIZON_H = 3;
+
+const PAST_SERIES = [
+  'temperature_2m',
+  'wind_gusts_10m',
+  'freezing_level_height',
+  'snowfall',
+  'precipitation',
+  'sunshine_duration',
+] as const satisfies readonly (typeof HOURLY)[number][];
+
+/**
+ * `days` start today and `hourly` at today 00:00 (Europe/Zurich date of `now`); the model hours before that
+ * (`past_days`, normally 72) go to `past`, omitted when there are none or when one of its series is mostly missing.
+ */
 export function toWeatherForecast(raw: OpenMeteoResponse, q: WeatherQuery, now = new Date()): WeatherForecast {
+  const today = zurichDate(now);
   const h = raw.hourly ?? {};
   const hs = (key: (typeof HOURLY)[number]): Series => (Array.isArray(h[key]) ? (h[key] as Series) : undefined);
   const time = Array.isArray(h.time) ? h.time : [];
   const n = time.length;
+  // Hourly times are "YYYY-MM-DDTHH:mm" in Europe/Zurich, so they compare as strings.
+  let h0 = time.findIndex((t) => typeof t === 'string' && t >= `${today}T00:00`);
+  if (h0 < 0) h0 = n;
+
+  // Filled over the whole range, so a gap at today 00:00 takes the last past value.
+  const temp = fillForward(hs('temperature_2m'), n);
+  const gust = fillForward(hs('wind_gusts_10m'), n);
+  const freezingLevel = fillForward(hs('freezing_level_height'), n, 0, 0);
+  const snowfall = zeroFill(hs('snowfall'), n);
+  // Precipitation and sunshine are sums whose gaps become 0: kept only when mostly present from today on.
+  const precipS = mostlyFinite(hs('precipitation'), h0, n) ? hs('precipitation') : undefined;
+  const sunS = mostlyFinite(hs('sunshine_duration'), h0, n) ? hs('sunshine_duration') : undefined;
+  const precip = precipS ? zeroFill(precipS, n) : undefined;
+  const sunH: Series = sunS?.map((v) => (typeof v === 'number' ? Math.min(1, Math.max(0, v / 3600)) : v)); // s → h
+  const sun = sunH ? zeroFill(sunH, n, 2) : undefined;
+
   const hourly: WeatherForecast['hourly'] = {
-    time,
-    temp: fillForward(hs('temperature_2m'), n),
-    wind: fillForward(hs('wind_speed_10m'), n),
-    gust: fillForward(hs('wind_gusts_10m'), n),
-    freezingLevel: fillForward(hs('freezing_level_height'), n, 0, 0),
-    snowfall: zeroFill(hs('snowfall'), n),
-    cloud: fillForward(hs('cloud_cover'), n, 0, 0),
-    weatherCode: fillForward(hs('weather_code'), n, 0, 0),
+    time: time.slice(h0),
+    temp: temp.slice(h0),
+    wind: fillForward(hs('wind_speed_10m'), n).slice(h0),
+    gust: gust.slice(h0),
+    freezingLevel: freezingLevel.slice(h0),
+    snowfall: snowfall.slice(h0),
+    cloud: fillForward(hs('cloud_cover'), n, 0, 0).slice(h0),
+    weatherCode: fillForward(hs('weather_code'), n, 0, 0).slice(h0),
   };
+  if (precip) hourly.precip = precip.slice(h0);
+  if (sun) hourly.sun = sun.slice(h0);
+
+  // Gaps are filled (gusts, temperature, freezing level forward from the last value or 0; snowfall, rain, sun with
+  // 0), so a gap in the hours up to now would read as calm, cold, dry or sunless: then the history is left out. Also
+  // when hourly precip or sun is left out, since recentWeather reads today's hours together with `past`.
+  const nowMs = Date.parse(`${zurichLocalTime(now.getTime())}:00Z`); // local clock read as UTC, like the labels
+  const horizon = new Date(Math.ceil(nowMs / 3600_000) * 3600_000 + PAST_HORIZON_H * 3600_000).toISOString().slice(0, 16);
+  let hNow = h0;
+  while (hNow < n && typeof time[hNow] === 'string' && (time[hNow] as string).slice(0, 16) <= horizon) hNow++;
+  const past: WeatherForecast['past'] =
+    h0 > 0 && precip && sun && PAST_SERIES.every((k) => allFinite(hs(k), 0, hNow))
+      ? {
+          time: time.slice(0, h0),
+          temp: temp.slice(0, h0),
+          gust: gust.slice(0, h0),
+          freezingLevel: freezingLevel.slice(0, h0),
+          snowfall: snowfall.slice(0, h0),
+          precip: precip.slice(0, h0),
+          sun: sun.slice(0, h0),
+        }
+      : undefined;
 
   // Max freezing level per local date (hourly time is "YYYY-MM-DDTHH:mm" in Europe/Zurich).
   const flMax = new Map<string, number>();
@@ -136,24 +230,33 @@ export function toWeatherForecast(raw: OpenMeteoResponse, q: WeatherQuery, now =
   };
   const str = (arr: string[] | undefined, i: number): string => (Array.isArray(arr) && typeof arr[i] === 'string' ? arr[i] : '');
 
-  const days: DayWeather[] = dates.map((date, i) => ({
-    date,
-    tMin: num('temperature_2m_min', i),
-    tMax: num('temperature_2m_max', i),
-    snowfallCm: num('snowfall_sum', i),
-    precipMm: num('precipitation_sum', i),
-    windMax: num('wind_speed_10m_max', i, 0),
-    gustMax: num('wind_gusts_10m_max', i, 0),
-    freezingLevelMax: Math.round(flMax.get(date) ?? 0),
-    weatherCode: num('weather_code', i, 0),
-    sunrise: str(d.sunrise, i),
-    sunset: str(d.sunset, i),
-  }));
+  let d0 = dates.findIndex((date) => typeof date === 'string' && date >= today);
+  if (d0 < 0) d0 = dates.length;
+
+  const days: DayWeather[] = [];
+  for (let i = d0; i < dates.length; i++) {
+    const date = dates[i];
+    days.push({
+      date,
+      tMin: num('temperature_2m_min', i),
+      tMax: num('temperature_2m_max', i),
+      snowfallCm: num('snowfall_sum', i),
+      precipMm: num('precipitation_sum', i),
+      windMax: num('wind_speed_10m_max', i, 0),
+      gustMax: num('wind_gusts_10m_max', i, 0),
+      freezingLevelMax: Math.round(flMax.get(date) ?? 0),
+      weatherCode: num('weather_code', i, 0),
+      sunrise: str(d.sunrise, i),
+      sunset: str(d.sunset, i),
+    });
+  }
 
   const elevation =
     q.elevation ?? (typeof raw.elevation === 'number' && Number.isFinite(raw.elevation) ? Math.round(raw.elevation) : 0);
 
-  return { lat: q.lat, lon: q.lon, elevation, fetchedAt: now.toISOString(), days, hourly };
+  const out: WeatherForecast = { lat: q.lat, lon: q.lon, elevation, fetchedAt: now.toISOString(), days, hourly };
+  if (past) out.past = past;
+  return out;
 }
 
 /**
@@ -270,6 +373,8 @@ export async function getForecast(query: WeatherQuery, beforeFetch?: () => void)
     beforeFetch?.();
     const raw = await fetchJson<OpenMeteoResponse>(openMeteoUrl(q), { timeoutMs: 10_000 });
     if (!raw?.daily?.time?.length || !raw?.hourly?.time?.length) throw new Error('Open-Meteo response has no data');
-    return toWeatherForecast(raw, q);
+    const f = toWeatherForecast(raw, q);
+    if (!f.days.length || !f.hourly.time.length) throw new Error('Open-Meteo response has no data from today');
+    return f;
   });
 }

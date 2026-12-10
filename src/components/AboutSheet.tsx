@@ -23,7 +23,7 @@ const SOURCES: { name: string; what: string; href: string; licence?: string }[] 
   },
   {
     name: 'WSL Institute for Snow and Avalanche Research SLF',
-    what: 'Avalanche bulletin, snow measuring stations (IMIS)',
+    what: 'Avalanche bulletin; snow depth and new snow at IMIS stations (snow per tour is an estimate)',
     href: 'https://www.slf.ch',
     licence: 'CC BY 4.0',
   },

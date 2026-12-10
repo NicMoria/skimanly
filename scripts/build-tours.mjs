@@ -11,6 +11,8 @@
  *                                                  the section entries; sections are never in the tour index)
  *   src/data/section-summits.json  { v, generatedAt, points: [lat, lon, el][] } — the top of every section entry in
  *                                                  tour-lines.json (server-only: /api/weather serves only known points)
+ *   public/data/sections-search.json SectionSearchFile (the "Route near <summit>" sections of tour-lines.json, for
+ *                                                  the search)
  *   public/data/regions.geojson    SLF/EAWS micro-regions (properties: {id})
  *   scripts/.cache/sections-fids.json  the swisstopo fids of each section, in track direction (build record only)
  *
@@ -52,7 +54,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
-import { buildLines, decodePolyline, sectionSummitsFile } from './lines.mjs';
+import { buildLines, decodePolyline, sectionSearchFile, sectionSummitsFile } from './lines.mjs';
 
 const require = createRequire(import.meta.url);
 const initSqlJs = require('sql.js');
@@ -78,6 +80,8 @@ const IS_REAL_OUT = isInside(OUT, REAL_OUT, true);
 const FULL_INDEX = IS_REAL_OUT ? path.join(ROOT, 'src', 'data', 'tours-index.full.json') : path.join(OUT, 'tours-index.full.json');
 // Tops of the network sections: the only points besides tour summits that /api/weather serves (server-only as well).
 const SECTION_SUMMITS = IS_REAL_OUT ? path.join(ROOT, 'src', 'data', 'section-summits.json') : path.join(OUT, 'section-summits.json');
+// Named sections for the search (public, next to tour-lines.json).
+const SECTION_SEARCH = path.join(OUT, 'sections-search.json');
 // Build records (not app data): a dev run (--out) keeps its own next to its outputs, never replacing the real build's.
 const RECORDS = IS_REAL_OUT ? CACHE : OUT;
 const MAX_MS = ARGS['max-minutes'] ? Number(ARGS['max-minutes']) * 60_000 : Infinity;
@@ -2427,12 +2431,13 @@ async function build() {
   // section tops are the points /api/weather serves besides the tour summits
   const linesFile = { v: 1, generatedAt: indexFile.generatedAt, lines: buildLines(allDetails), sections: sectionIndex };
   writeAtomic(SECTION_SUMMITS, JSON.stringify(sectionSummitsFile(sectionIndex, indexFile.generatedAt)));
+  writeAtomic(SECTION_SEARCH, JSON.stringify(sectionSearchFile(sectionIndex, indexFile.generatedAt)));
   writeAtomic(path.join(OUT, 'tour-lines.json'), JSON.stringify(linesFile));
   // which swisstopo fids make up each section (track direction): a build record of its own that validate never touches
   writeAtomic(path.join(RECORDS, 'sections-fids.json'), JSON.stringify({ generatedAt: indexFile.generatedAt, sections: sectionFids }));
   log(
     `wrote ${details.length} tour + ${sectionDetails.length} section detail files (${removed} stale removed), tours-index.json, ` +
-      `tour-lines.json (${linesFile.lines.length} lines), section-summits.json, regions.geojson (${simp.rings} rings, ${simp.fallbacks} unsimplified)`,
+      `tour-lines.json (${linesFile.lines.length} lines), section-summits.json, sections-search.json, regions.geojson (${simp.rings} rings, ${simp.fallbacks} unsimplified)`,
   );
 
   return { tours, sections, chainStats, hsStations, regionsGeoRaw: src.regionsGeo, prevRegions: prev.regions };
@@ -2489,6 +2494,44 @@ function detailProblems(t, d, nRegions) {
   return out;
 }
 
+/**
+ * sections-search.json: exactly the "Route near <summit>" sections of tour-lines.json (same ids, names and values, in
+ * order), every name index valid, from the same run. Read back row by row, not compared with sectionSearchFile.
+ */
+function sectionSearchProblems(file, sections, generatedAt) {
+  const name = path.basename(file);
+  let f;
+  try {
+    f = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    return [`${name} missing or does not parse (${e.message.slice(0, 80)})`];
+  }
+  if (f?.v !== 1 || !Array.isArray(f.names) || !Array.isArray(f.s)) return [`${name}: not { v: 1, names: [], s: [] }`];
+  const problems = [];
+  if (f.generatedAt !== generatedAt) problems.push(`${name}: generatedAt ≠ tour-lines.json (not from the same run)`);
+  if (f.names.some((n) => typeof n !== 'string' || !n)) problems.push(`${name}: empty or non-text names`);
+  if (new Set(f.names).size !== f.names.length) problems.push(`${name}: duplicate names`);
+  const used = new Set();
+  const got = [];
+  for (const row of f.s) {
+    const ok =
+      Array.isArray(row) && row.length === 7 && row.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+      Number.isInteger(row[0]) && Number.isInteger(row[1]) && row[1] >= 0 && row[1] < f.names.length;
+    if (!ok) {
+      problems.push(`${name}: malformed row or name index ${JSON.stringify(row)?.slice(0, 60)}`);
+      continue;
+    }
+    used.add(row[1]);
+    const [n, k, lat, lon, el, lo, g] = row;
+    got.push(JSON.stringify([`sn-${n}`, `Route near ${f.names[k]}`, lat, lon, el, lo, g]));
+  }
+  if (used.size !== f.names.length) problems.push(`${name}: ${f.names.length - used.size} names without a section`);
+  const want = sections.filter((s) => /^Route near ./.test(s.n ?? '')).map((s) => JSON.stringify([s.id, s.n, s.lat, s.lon, s.el, s.lo, s.g]));
+  if (got.length !== want.length || got.some((r, i) => r !== want[i]))
+    problems.push(`${name}: rows do not match the ${want.length} "Route near" sections of tour-lines.json (${f.s.length} rows)`);
+  return problems;
+}
+
 function validate(buildInfo) {
   const problems = [];
   const idxPath = FULL_INDEX;
@@ -2538,6 +2581,7 @@ function validate(buildInfo) {
   } catch (e) {
     problems.push(`${path.basename(SECTION_SUMMITS)} missing or does not parse (${e.message.slice(0, 80)})`);
   }
+  problems.push(...sectionSearchProblems(SECTION_SEARCH, sections, linesFile?.generatedAt));
   const sizeOf = (list) => list.reduce((a, t) => a + (fileBytes.get(t.id) || 0), 0);
   const detailBytes = sizeOf(idx.tours);
   const maxDetail = Math.max(0, ...idx.tours.map((t) => fileBytes.get(t.id) || 0));
@@ -2852,6 +2896,7 @@ export {
   orientTrack,
   summitElevation,
   regionRanges,
+  sectionSearchProblems,
   LIMITED_OUT_ERROR,
 };
 

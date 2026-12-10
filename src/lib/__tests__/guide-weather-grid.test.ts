@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WEATHER_GRID, createSummitLookup, getForecast, snapWeatherQuery } from '@/lib/server/weather';
 
 // Lives under the guide-* name because that is the test area of the AI guide + weather proxy work.
@@ -8,7 +8,12 @@ const openMeteo = {
   hourly: { time: ['2026-12-09T00:00'], temperature_2m: [-8], freezing_level_height: [1800] },
 };
 
-afterEach(() => vi.restoreAllMocks());
+// The forecast starts at today (Europe/Zurich): pin the clock to the fixture's day.
+beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-09T10:00:00Z') }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('weather grid', () => {
   it('snaps to 0.01° and 50 m', () => {

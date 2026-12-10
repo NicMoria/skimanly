@@ -36,10 +36,12 @@ import {
 } from '@/lib/types';
 import AspectRose from './AspectRose';
 import BulletinSection, { IGNORED_PROBLEMS, aspectMask } from './BulletinSection';
-import { SnowSection, WeatherSection } from './ConditionsSections';
+import { TourSnowSection, WeatherSection, type BuildStations } from './ConditionsSections';
 import ElevationProfile, { SLOPE_STRIP_COLORS, type ProfileBand } from './ElevationProfile';
 import RouteEditor from './RouteEditor';
 import type { CutRating } from '@/lib/trim';
+import type { PowderEstimate } from '@/lib/powder';
+import type { TourSnow } from '@/lib/routes';
 import { isSectionId } from '@/lib/section';
 import {
   DangerBadge,
@@ -489,7 +491,9 @@ export default function TourDetailPanel({
   weatherDay,
   weatherFlags,
   snowState,
-  stations,
+  tourSnow,
+  snowStations,
+  powder,
   saved,
   onToggleSave,
   onShare,
@@ -528,7 +532,12 @@ export default function TourDetailPanel({
   weatherDay: DayWeather | null;
   weatherFlags: ConditionFlag[];
   snowState: AsyncState<SnowReport>;
-  stations: SnowStation[];
+  /** Snow at this tour from the nearest SLF stations (the same estimate as the list); null = none in reach. */
+  tourSnow: TourSnow | null;
+  /** The route file's nearby stations (nearest first) plus the estimate's: flags and station list. */
+  snowStations: SnowStation[];
+  /** Snow-quality estimate (today, never part of the verdict). */
+  powder: PowderEstimate | null;
   saved: boolean;
   onToggleSave: () => void;
   onShare: () => void;
@@ -580,6 +589,14 @@ export default function TourDetailPanel({
     }
     return out;
   }, [region, detail]);
+
+  const buildStations: BuildStations = detail
+    ? (detail.stations?.length ?? 0) > 0
+      ? 'some'
+      : 'none'
+    : detailState.loading
+      ? 'loading'
+      : 'unknown';
 
   if (notFound) {
     return (
@@ -749,7 +766,27 @@ export default function TourDetailPanel({
         elevation={info.summitEl}
       />
 
-      <SnowSection state={snowState} stations={stations} hasStationCodes={!detail || (detail.stations?.length ?? 0) > 0} />
+      <TourSnowSection
+        state={snowState}
+        snow={tourSnow}
+        stations={snowStations}
+        buildStations={buildStations}
+        powder={powder}
+        // No verdict (no bulletin, not rateable, a section) counts as Not today here: no word about powder without one.
+        // A red station or weather flag, or ≥ 40 cm of new snow, does the same (powderCaution).
+        weatherFlags={weatherFlags}
+        verdictRed={
+          verdictLoading || cut?.pending
+            ? null
+            : !risk ||
+              risk.cls === 'red' ||
+              risk.cls === 'unknown' ||
+              (!!cut && (!cut.rating || cut.rating.risk.cls === 'red' || cut.rating.risk.cls === 'unknown'))
+        }
+        forecastDays={weatherState.data?.days ?? null}
+        dayOption={dayOption}
+        section={section}
+      />
 
       <BulletinSection region={region} regionName={regionName} validTo={bulletin?.validTo} state={bulletinState === 'loading' ? 'loading' : region ? 'ok' : 'error'} />
 

@@ -5,6 +5,7 @@ import type {
   BulletinSummary,
   GuideRequest,
   GuideStatus,
+  SectionSearchFile,
   SnowReport,
   TourDetail,
   TourIndexFile,
@@ -90,6 +91,7 @@ export function peekCached<T>(key: string): T | null {
 export const keys = {
   index: 'index',
   lines: 'lines',
+  sectionSearch: 'section-search',
   tour: (id: string) => `tour:${id}`,
   bulletin: (lang: string) => `bulletin:${lang}`,
   ratings: 'ratings',
@@ -106,6 +108,11 @@ export function loadIndex(): Promise<TourIndexFile> {
 /** All route lines (tours + network sections), ~650 KB gzipped: loaded once the map is zoomed in. */
 export function loadLines(): Promise<TourLinesFile> {
   return cached(keys.lines, () => fetchJson<TourLinesFile>('/data/tour-lines.json', 90_000));
+}
+
+/** Named network sections for the search (~60 KB gzipped): loaded once search is used. */
+export function getSectionSearch(): Promise<SectionSearchFile> {
+  return cached(keys.sectionSearch, () => fetchJson<SectionSearchFile>('/data/sections-search.json', 60_000));
 }
 
 export function loadTour(id: string): Promise<TourDetail> {
@@ -166,7 +173,10 @@ export function liveMismatch(
 }
 
 export function loadSnow(): Promise<SnowReport> {
-  return cached(keys.snow, () => fetchJson<SnowReport>('/api/snow', 30_000), TTL.snow);
+  // A report without SLF's daily snow (that upstream failed) is retried soon, like the server and CDN do.
+  const last = resolved.get(keys.snow)?.value as SnowReport | undefined;
+  const ttl = last && !last.dailyDates?.length ? 2 * MIN : TTL.snow;
+  return cached(keys.snow, () => fetchJson<SnowReport>('/api/snow', 30_000), ttl);
 }
 
 export function loadWeather(lat: number, lon: number, elevation: number): Promise<WeatherForecast> {
@@ -323,6 +333,11 @@ export function useTourIndex(): AsyncState<TourIndexFile> {
 /** Route lines; `enabled` = false keeps it idle until first needed (then it stays loaded). */
 export function useTourLines(enabled: boolean): AsyncState<TourLinesFile> {
   return useAsync(enabled ? keys.lines : null, loadLines);
+}
+
+/** Section search data; idle until `enabled` (then it stays loaded). A failure only means no section results. */
+export function useSectionSearch(enabled: boolean): AsyncState<SectionSearchFile> {
+  return useAsync(enabled ? keys.sectionSearch : null, getSectionSearch);
 }
 
 export function useTourDetail(id: string | null): AsyncState<TourDetail> {

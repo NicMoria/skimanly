@@ -3,15 +3,18 @@
 import dynamic from 'next/dynamic';
 import { Info, Layers, LocateFixed } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { snowFlags } from '@/lib/conditions';
+import { dailySnowCurrent, snowFlags } from '@/lib/conditions';
 import {
+  keys as dataKeys,
   liveMismatch,
+  peekCached,
   refreshBulletin,
   refreshRatings,
   useBulletin,
   useGuideStatus,
   useOnVisible,
   useRatings,
+  useSectionSearch,
   useSnow,
   useTourDetail,
   useTourDetails,
@@ -23,8 +26,9 @@ import {
 import { dayOptions, difficultyBucket, fmtRelativeDayTime, gainBucket, zurichDate } from '@/lib/format';
 import { tourToGpx, gpxFileName, GPX_MIME } from '@/lib/gpx';
 import { rateTrack, regionDangerLevel, regionLevels } from '@/lib/risk';
-import { estimateSnowDepth, sameSummitRoutes } from '@/lib/routes';
-import { buildTourSearch } from '@/lib/search';
+import { powderEstimate, recentWeather, type PowderEstimate } from '@/lib/powder';
+import { estimateSnow, sameSummitRoutes, type TourSnow } from '@/lib/routes';
+import { buildSectionSearch, buildTourSearch, sectionsView, type SectionMember } from '@/lib/search';
 import { favoriteCut, useFavorites } from '@/lib/favorites';
 import { isSectionId, sectionRisk } from '@/lib/section';
 import { STORAGE_KEYS, usePersistentState } from '@/lib/storage';
@@ -47,7 +51,7 @@ import type {
 } from '@/lib/types';
 import AboutSheet from './AboutSheet';
 import { BottomSheet, type Snap } from './BottomSheet';
-import { useDayWeather, useNearbyStations } from './ConditionsSections';
+import { mergeStations, useDayWeather, useNearbyStations } from './ConditionsSections';
 import DayPicker from './DayPicker';
 import GuideChat from './GuideChat';
 import { useMediaQuery, useMounted, useSafeAreaBottom } from './hooks';
@@ -55,9 +59,13 @@ import LayersSheet from './LayersSheet';
 import RoutePicker, { type PickerRoute } from './RoutePicker';
 import { FirstRunHint, MapErrorBoundary, MapPlaceholder, Toast, type ToastMsg } from './Overlays';
 import SearchPanel from './SearchPanel';
+import SnowFilterSheet, { type SnowDataStatus } from './SnowFilterSheet';
 import TourDetailPanel, { headerInfo } from './TourDetailPanel';
 import TourListPanel, {
   EMPTY_FILTERS,
+  hasFilter,
+  hasSnowFilter,
+  rowSnowOf,
   type ListItem,
   type Situation,
   type TourFilters,
@@ -187,8 +195,17 @@ export default function SkitourApp() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [filters, setFilters] = useState<TourFilters>(EMPTY_FILTERS);
-  // Snow stations: for the open tour, the snow overlay and the snow-depth filter.
-  const snowState = useSnow(!!selectedId || layers.overlays.snow || filters.snow > 0);
+  const [snowSheetOpen, setSnowSheetOpen] = useState(false);
+  // Snow stations: for the open tour, the snow overlay, the snow filters and the list rows. Once the list has been
+  // on screen (half/full sheet, or the sidebar) they stay loaded.
+  const listVisible = !selectedId && ((mounted && isDesktop) || snap !== 'peek');
+  const [snowWanted, setSnowWanted] = useState(false);
+  useEffect(() => {
+    if (listVisible || snowSheetOpen) setSnowWanted(true);
+  }, [listVisible, snowSheetOpen]);
+  const snowState = useSnow(
+    !!selectedId || layers.overlays.snow || hasSnowFilter(filters) || listVisible || snowSheetOpen || snowWanted,
+  );
   const [toast, setToast] = useState<ToastMsg | null>(null);
   const focusKey = useRef(0);
   const listSnapRef = useRef<Snap>('peek');
@@ -347,7 +364,7 @@ export default function SkitourApp() {
   }, [linesFailed, notify]);
 
   // Tours by id; network sections (x = 1) too, so a tapped section opens like a tour. Sections stay out of the
-  // list, search, clusters and filters, which all use index.tours.
+  // list, clusters and filters, which all use index.tours (search lists them from sections-search.json).
   const entryById = useMemo(() => {
     const m = new Map((index?.tours ?? []).map((t) => [t.id, t]));
     for (const s of lines?.sections ?? []) if (!m.has(s.id)) m.set(s.id, { ...s, x: 1 as const });
@@ -358,6 +375,14 @@ export default function SkitourApp() {
     () => (searchUsed && index ? buildTourSearch(index.tours, regionNames) : null),
     [searchUsed, index, regionNames],
   );
+  // Named route sections for search, grouped by summit (no verdict). A failed load only means no section results
+  // (retried when search opens again).
+  const sectionSearchState = useSectionSearch(searchUsed);
+  const sectionSearch = sectionSearchState.data;
+  const sectionIndex = useMemo(
+    () => (sectionSearch ? buildSectionSearch(sectionSearch, index?.tours ?? EMPTY_TOURS) : null),
+    [sectionSearch, index],
+  );
 
   // ─────────── viewport list ───────────
   const bbox = viewport?.bbox ?? CH_BBOX;
@@ -367,18 +392,58 @@ export default function SkitourApp() {
     return index.tours.filter((t) => t.lon >= w && t.lon <= e && t.lat >= s && t.lat <= n);
   }, [index, bbox]);
 
-  // Estimated snow depth per tour (nearest SLF stations), only while the snow filter is on.
+  // Snow per tour from the nearest SLF stations (estimateSnow): one estimate per tour, report and hour, worked out when
+  // first needed (the rows on screen; every tour while a snow filter is on) and shared by the rows, the filters and the
+  // detail.
   const snowReport = snowState.data;
-  const snowDepth: Record<string, number | null> | null = useMemo(() => {
-    if (!filters.snow || !index || !snowReport) return null;
-    const out: Record<string, number | null> = {};
-    const now = Date.now();
-    for (const t of index.tours) out[t.id] = estimateSnowDepth(t, snowReport.stations, now)?.hs ?? null;
-    return out;
-  }, [filters.snow, index, snowReport]);
+  const hasDailySnow = !!snowReport?.dailyDates?.length;
+  // `now` moves on when the app comes back: within the hour the estimates are kept, at the next hour stations that got
+  // too old (36 h) drop out and SLF's daily new snow is checked for age again.
+  const nowHour = Math.floor(now / 3_600_000);
+  const snowCache = useMemo(() => {
+    const at = Date.now();
+    return {
+      report: snowReport,
+      at,
+      byId: new Map<string, TourSnow | null>(),
+      // SLF's daily new snow more than a day old counts as missing for the rows and the new-snow filter.
+      dailyCurrent: dailySnowCurrent(snowReport?.dailyDates, at),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snowReport, nowHour]);
+  const newSnowOk = hasDailySnow && snowCache.dailyCurrent;
+  const snowOf = useCallback(
+    (t: TourIndexEntry): TourSnow | null => {
+      const { report, byId, at } = snowCache;
+      if (!report) return null;
+      let v = byId.get(t.id);
+      if (v === undefined) {
+        try {
+          v = estimateSnow(t, report, at);
+        } catch {
+          v = null;
+        }
+        byId.set(t.id, v);
+      }
+      return v;
+    },
+    [snowCache],
+  );
+  const rowSnow = useCallback(
+    (t: TourIndexEntry) => (snowCache.report ? rowSnowOf(snowOf(t), snowCache.dailyCurrent) : null),
+    [snowCache, snowOf],
+  );
+  const snowStatus: SnowDataStatus = snowReport
+    ? newSnowOk
+      ? 'ok'
+      : 'noNewSnow'
+    : snowState.error
+      ? 'error'
+      : snowState.loading
+        ? 'loading'
+        : 'idle';
 
-  const anyFilter =
-    filters.favourable || filters.saved || filters.difficulty.length > 0 || filters.gain.length > 0 || filters.snow > 0;
+  const anyFilter = hasFilter(filters);
   const passes = useCallback(
     (t: TourIndexEntry) => {
       if (filters.favourable && ratings[t.id] !== 'green') return false;
@@ -388,21 +453,26 @@ export default function SkitourApp() {
         if (!b || !filters.difficulty.includes(b)) return false;
       }
       if (filters.gain.length && !filters.gain.includes(gainBucket(t.g))) return false;
-      // Until the snow data is in (or if it fails) the snow filter is not applied; the list says so.
-      if (filters.snow && snowDepth) {
-        const hs = snowDepth[t.id];
-        if (hs == null || hs < filters.snow) return false;
+      // Until the snow data is in (or if it fails) the snow filters are not applied; the list says so. The new-snow
+      // filter also needs SLF's daily new snow, at most a day old. Tours without a station in reach are hidden.
+      const depthOn = filters.snow > 0 && !!snowReport;
+      const freshOn = filters.fresh > 0 && newSnowOk;
+      if (depthOn || freshOn) {
+        const s = snowOf(t);
+        if (!s) return false;
+        if (depthOn && s.hs < filters.snow) return false;
+        if (freshOn && (s.hn3 == null || s.hn3 < filters.fresh)) return false;
       }
       return true;
     },
-    [filters, ratings, savedIds, snowDepth],
+    [filters, ratings, savedIds, snowReport, newSnowOk, snowOf],
   );
 
   const listItems: ListItem[] = useMemo(() => {
     const cx0 = (bbox[0] + bbox[2]) / 2;
     const cy0 = (bbox[1] + bbox[3]) / 2;
     const k = Math.cos((cy0 * Math.PI) / 180);
-    const arr: { entry: TourIndexEntry; cls: RiskClass; snow: number | null; rank: number; dist: number }[] = [];
+    const arr: (ListItem & { rank: number; dist: number })[] = [];
     // Favorites are your own list: all of them, wherever the map is.
     const base: TourIndexEntry[] = filters.saved
       ? favIds.flatMap((id) => {
@@ -415,11 +485,18 @@ export default function SkitourApp() {
       const cls = ratings[t.id] ?? 'unknown';
       const dx = (t.lon - cx0) * k;
       const dy = t.lat - cy0;
-      arr.push({ entry: t, cls, snow: snowDepth?.[t.id] ?? null, rank: LIST_ORDER[cls], dist: dx * dx + dy * dy });
+      // No snow here: TourListPanel works it out for the rows it shows (rowSnow).
+      arr.push({
+        entry: t,
+        cls,
+        rank: LIST_ORDER[cls],
+        dist: dx * dx + dy * dy,
+      });
     }
+    // Verdict first, then distance: snow never lifts a tour above a safer one.
     arr.sort((a, b) => a.rank - b.rank || a.dist - b.dist);
     return arr;
-  }, [inView, bbox, ratings, anyFilter, passes, snowDepth, filters.saved, favIds, entryById]);
+  }, [inView, bbox, ratings, anyFilter, passes, filters.saved, favIds, entryById]);
 
   const mapTours = useMemo(() => {
     if (!index) return EMPTY_TOURS;
@@ -606,7 +683,38 @@ export default function SkitourApp() {
   const weatherState = useWeather(wxPoint);
   const { day: weatherDay, flags: wxFlags } = useDayWeather(weatherState.data, day.date, tourBand);
 
-  const stations = useNearbyStations(snowState.data, detail?.stations);
+  // Snow at the open tour: the same estimate as its list row (sections and tours not in the index: from the route file).
+  const tourSnow: TourSnow | null = useMemo(() => {
+    if (!snowCache.report) return null;
+    if (entry) return snowOf(entry);
+    if (!detail || !tourBand) return null;
+    try {
+      const { summit, start } = detail;
+      const t = { lat: summit.lat, lon: summit.lon, slat: start.lat, slon: start.lon, lo: tourBand.lo, hi: tourBand.hi };
+      return estimateSnow(t, snowCache.report, snowCache.at);
+    } catch {
+      return null;
+    }
+  }, [snowCache, snowOf, entry, detail, tourBand]);
+  // Station flags use the route file's nearby stations (nearest first) plus the estimate's, so no tour loses a station
+  // warning; the nearest station's thin-snow reading counts whatever its type (snowFlags).
+  const nearbyStations = useNearbyStations(snowState.data, detail?.stations);
+  const stations = useMemo(
+    () => mergeStations(nearbyStations, tourSnow?.stations ?? EMPTY_STATIONS),
+    [tourSnow, nearbyStations],
+  );
+  // Snow quality today (never part of the verdict). Waits for the weather, which supplies the history since it snowed.
+  const weatherData = weatherState.data;
+  const weatherPending = weatherState.loading;
+  const powder: PowderEstimate | null = useMemo(() => {
+    if (!snowCache.report || !tourBand || weatherPending) return null;
+    const t = Date.now();
+    try {
+      return powderEstimate({ snow: tourSnow, recent: recentWeather(weatherData, t, tourSnow), tour: tourBand, now: t });
+    } catch {
+      return null;
+    }
+  }, [snowCache, tourBand, weatherPending, weatherData, tourSnow]);
   const guideState = useGuideStatus(!!selectedId);
   const guideAvailable = guideState.data?.available === true;
   // The briefing is written once: wait for the route's own verdict and the day's weather (or its failure).
@@ -713,6 +821,16 @@ export default function SkitourApp() {
     setSearchOpen(false);
     setFocus({ lat: p.lat, lon: p.lon, zoom: 12.5, key: ++focusKey.current });
   }, []);
+
+  // A section from search: the map only eases to index tours by itself, so centre on the section's top until its
+  // track is in (then the map frames the route). Not when the track is already loaded: the route fit wins then.
+  const onPickSection = useCallback(
+    (id: string, lat: number, lon: number) => {
+      openTour(id);
+      if (!peekCached(dataKeys.tour(id))) setFocus({ lat, lon, zoom: 13, key: ++focusKey.current });
+    },
+    [openTour],
+  );
 
   const locate = useCallback(() => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -906,12 +1024,12 @@ export default function SkitourApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (layersOpen || aboutOpen || guideOpen || searchOpen) return;
+      if (layersOpen || aboutOpen || guideOpen || searchOpen || snowSheetOpen) return;
       if (selectedId) closeTour();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [layersOpen, aboutOpen, guideOpen, searchOpen, selectedId, closeTour]);
+  }, [layersOpen, aboutOpen, guideOpen, searchOpen, snowSheetOpen, selectedId, closeTour]);
 
   const onSheetHeight = useCallback((px: number) => {
     // Never ask the map to keep more than ~55 % clear: at "full" the map is mostly covered anyway.
@@ -939,7 +1057,9 @@ export default function SkitourApp() {
       weatherDay={weatherDay}
       weatherFlags={wxFlags}
       snowState={snowState}
-      stations={stations}
+      tourSnow={tourSnow}
+      snowStations={stations}
+      powder={powder}
       saved={savedIds.has(selectedId)}
       onToggleSave={toggleSave}
       onShare={share}
@@ -966,8 +1086,11 @@ export default function SkitourApp() {
       liveNote={liveNote}
       items={listItems}
       totalInView={inView.length}
-      snowStatus={!filters.snow ? 'idle' : snowState.data ? 'ok' : snowState.error ? 'error' : 'loading'}
+      snowStatus={snowStatus}
+      newSnowStale={hasDailySnow && !snowCache.dailyCurrent}
+      rowSnow={rowSnow}
       onRetrySnow={snowState.reload}
+      onOpenSnow={() => setSnowSheetOpen(true)}
       filters={filters}
       onFilters={setFilters}
       savedIds={savedIds}
@@ -986,6 +1109,17 @@ export default function SkitourApp() {
   const sidebarWidth = `calc(${SIDEBAR_W}px + env(safe-area-inset-left, 0px))`;
   const showHint = mounted && hintHydrated && !hintDismissed && !selectedId && !searchOpen && (desktop || snap === 'peek');
 
+  // "Show all on map" for a section group: route lines on, the map framed on the group's tops.
+  const onShowSections = (members: SectionMember[]) => {
+    setSearchOpen(false);
+    if (!layers.overlays.skiRoutes) setLayers({ ...layers, overlays: { ...layers.overlays, skiRoutes: true } });
+    setLinesWanted(true);
+    const w = window.innerWidth - (desktop ? SIDEBAR_W : 0);
+    const h = window.innerHeight - bottomPadding - 90; // 90: search row at the top
+    const v = sectionsView(members, w, h);
+    if (v) setFocus({ ...v, key: ++focusKey.current });
+  };
+
   const searchRow = (
     <div className="flex min-w-0 items-start gap-2">
       <SearchPanel
@@ -993,13 +1127,17 @@ export default function SkitourApp() {
         onOpen={() => {
           setSearchOpen(true);
           setSearchUsed(true);
+          if (sectionSearchState.error) sectionSearchState.reload();
         }}
         onClose={() => setSearchOpen(false)}
         index={searchIndex}
         indexLoading={indexStatus === 'loading'}
+        sectionIndex={sectionIndex}
         ratings={ratings}
         regionNames={regionNames}
         onPickTour={(t) => openTour(t.id)}
+        onPickSection={onPickSection}
+        onShowSections={onShowSections}
         onPickPlace={onPickPlace}
       />
       {!searchOpen ? <DayPicker days={days} value={dayOffset} onChange={setDayOffset} /> : null}
@@ -1135,6 +1273,15 @@ export default function SkitourApp() {
         onClose={() => setLayersOpen(false)}
         overlays={layers.overlays}
         onOverlays={(overlays) => setLayers({ ...layers, overlays })}
+      />
+      <SnowFilterSheet
+        open={snowSheetOpen}
+        onClose={() => setSnowSheetOpen(false)}
+        value={{ depth: filters.snow, fresh: filters.fresh }}
+        onChange={(v) => setFilters((f) => ({ ...f, snow: v.depth, fresh: v.fresh }))}
+        status={snowStatus}
+        newSnowStale={hasDailySnow && !snowCache.dailyCurrent}
+        onRetry={snowState.reload}
       />
       <RoutePicker routes={picker} onPick={pickRoute} onClose={closePicker} />
       <AboutSheet open={aboutOpen} onClose={() => setAboutOpen(false)} />

@@ -16,6 +16,7 @@ import {
   prefixBreak,
   regionRanges,
   sectionName,
+  sectionSearchProblems,
   smoothAspect,
   startLabel,
   startLabelFrom,
@@ -25,6 +26,7 @@ import {
   targetPlausible,
   withSpur,
 } from './build-tours.mjs';
+import { sectionSearchFile } from './lines.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -405,5 +407,57 @@ describe('aspect of steep samples', () => {
     expect(smoothAspect([2, 2, -1, 2, 2], 1, [false, false, true, false, false])).toEqual([2, 2, -1, 2, 2]);
     expect(smoothAspect([2, 2, -1, 2, 2], 1)).toEqual([2, 2, 2, 2, 2]);
     expect(smoothAspect([-1, -1, 3, -1, -1], 1)[2]).toBe(-1);
+  });
+});
+
+describe('sections-search.json', () => {
+  const sec = (id, n, lat, lon, el, lo, g) => ({ id, n, r: '', d: '', lat, lon, el, lo, g, x: 1 });
+  const sections = [
+    sec('sn-12', 'Route near La Rosablanche', 46.06147, 7.36323, 2940, 2812, 130),
+    sec('sn-7', 'Ski route section', 46.5, 8.1, 2100, 1900, 200),
+    sec('sn-30', 'Route near Piz Ela', 46.6, 9.7, 3100, 2600, 500),
+    sec('sn-31', 'Route near La Rosablanche', 46.07, 7.37, 3160, 2500, 660),
+  ];
+  const write = (data) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sections-search-'));
+    const file = path.join(dir, 'sections-search.json');
+    fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
+    return file;
+  };
+
+  it('keeps only the "Route near" sections, as a names table and compact rows in entry order', () => {
+    expect(sectionSearchFile(sections, 'T')).toEqual({
+      v: 1,
+      generatedAt: 'T',
+      names: ['La Rosablanche', 'Piz Ela'],
+      s: [
+        [12, 0, 46.06147, 7.36323, 2940, 2812, 130],
+        [30, 1, 46.6, 9.7, 3100, 2600, 500],
+        [31, 0, 46.07, 7.37, 3160, 2500, 660],
+      ],
+    });
+    expect(sectionSearchFile([], 'T')).toEqual({ v: 1, generatedAt: 'T', names: [], s: [] });
+  });
+
+  it('validates a file from the same run and flags one that differs', () => {
+    const good = sectionSearchFile(sections, 'T');
+    expect(sectionSearchProblems(write(good), sections, 'T')).toEqual([]);
+    expect(sectionSearchProblems(write(good), sections, 'U').join()).toMatch(/generatedAt/);
+    expect(sectionSearchProblems(write({ ...good, s: good.s.slice(1) }), sections, 'T').join()).toMatch(/rows do not match/);
+    const moved = { ...good, s: good.s.map((r, i) => (i === 0 ? [r[0], r[1], r[2], r[3], r[4] + 1, r[5], r[6]] : r)) };
+    expect(sectionSearchProblems(write(moved), sections, 'T').join()).toMatch(/rows do not match/);
+    const badIdx = { ...good, s: good.s.map((r, i) => (i === 0 ? [r[0], 5, ...r.slice(2)] : r)) };
+    expect(sectionSearchProblems(write(badIdx), sections, 'T').join()).toMatch(/name index/);
+    expect(sectionSearchProblems(write({ ...good, names: [...good.names, 'Extra'] }), sections, 'T').join()).toMatch(/names without a section/);
+    expect(sectionSearchProblems(write('{'), sections, 'T').join()).toMatch(/does not parse/);
+    expect(sectionSearchProblems(path.join(os.tmpdir(), 'no-such-dir-x', 'sections-search.json'), sections, 'T').join()).toMatch(/missing/);
+  });
+
+  it('the committed file matches the committed tour-lines.json', () => {
+    const lines = path.join(ROOT, 'public', 'data', 'tour-lines.json');
+    const file = path.join(ROOT, 'public', 'data', 'sections-search.json');
+    if (!fs.existsSync(lines)) return;
+    const l = JSON.parse(fs.readFileSync(lines, 'utf8'));
+    expect(sectionSearchProblems(file, l.sections, l.generatedAt)).toEqual([]);
   });
 });

@@ -2,6 +2,8 @@
  * Condition flags from live weather (Open-Meteo, downscaled to the summit) and SLF IMIS snow stations.
  * Pure and isomorphic. Flags are short, concrete sentences; severity uses the RiskClass palette.
  */
+import { addDays, zurichDate } from './format';
+import { DAILY_MAX_LAG_DAYS } from './powder';
 import type { ConditionFlag, DayWeather, SnowStation, WeatherForecast } from './types';
 
 // ─────────────────────────── thresholds ───────────────────────────
@@ -118,6 +120,28 @@ function sortFlags(flags: ConditionFlag[]): ConditionFlag[] {
     .map((x) => x.f);
 }
 
+// ─────────────────────────── new snow from the forecast ───────────────────────────
+
+/** Open-Meteo's fixed snow ratio: cm of snow per mm of water. */
+const MODEL_CM_PER_MM = 0.7;
+
+/**
+ * New snow (cm) for a forecast day. Open-Meteo's snowfall uses a fixed 0.7 cm per mm of water, which under-reads cold
+ * new snow 1.4–4× against SLF; this takes the water back and applies a temperature-dependent density (Hedstrom &
+ * Pomeroy 1998: ρ = 67.92 + 51.25·e^(T/2.59) kg/m³, T = mean of tMin/tMax clamped to −20…2 °C). Never below the
+ * model's own figure.
+ */
+export function forecastNewSnowCm(day: DayWeather): number {
+  const snow = fin(day?.snowfallCm) ? Math.max(0, day.snowfallCm) : 0;
+  if (snow === 0) return 0;
+  const ts = [day.tMin, day.tMax].filter(fin);
+  if (!ts.length) return snow;
+  const t = Math.min(2, Math.max(-20, ts.reduce((a, b) => a + b, 0) / ts.length));
+  const rho = 67.92 + 51.25 * Math.exp(t / 2.59);
+  const water = snow / MODEL_CM_PER_MM;
+  return Math.max(snow, (water * 100) / rho);
+}
+
 // ─────────────────────────── weather flags ───────────────────────────
 
 /**
@@ -134,8 +158,9 @@ export function weatherFlags(
   if (!day) return flags;
   const daytime = hoursOf(hourly, day.date, 7, 16);
 
-  // New snow
-  const snow = fin(day.snowfallCm) ? day.snowfallCm : 0;
+  // New snow (temperature-dependent density; the rain split below keeps Open-Meteo's own snowfall)
+  const snowRaw = fin(day.snowfallCm) ? day.snowfallCm : 0;
+  const snow = forecastNewSnowCm(day);
   if (snow >= NEW_SNOW_RED_CM) {
     flags.push({ severity: 'red', text: `Heavy snowfall: ≈${r0(snow)} cm of new snow — avalanche danger rises fast` });
   } else if (snow >= NEW_SNOW_ORANGE_CM) {
@@ -163,7 +188,7 @@ export function weatherFlags(
 
   // Rain on snow: precipitation not falling as snow (Open-Meteo: 7 cm of snow ≈ 10 mm of water)
   const precip = fin(day.precipMm) ? day.precipMm : 0;
-  const rain = precip - (snow * 10) / 7;
+  const rain = precip - snowRaw / MODEL_CM_PER_MM;
   if (rain >= RAIN_MM && fl != null && fin(tour.lo) && fl > tour.lo) {
     const upTo = fin(tour.hi) ? Math.min(fl, tour.hi) : fl;
     flags.push({
@@ -203,6 +228,17 @@ export function weatherFlags(
 
 // ─────────────────────────── snow-station flags ───────────────────────────
 
+/**
+ * Whether SLF's daily new snow (SnowReport.dailyDates) is current: its last date is at most DAILY_MAX_LAG_DAYS before
+ * today (Europe/Zurich), the same rule as powderEstimate. Older or missing data counts as missing for the list rows
+ * and the new-snow filter.
+ */
+export function dailySnowCurrent(dailyDates: readonly string[] | null | undefined, now: number = Date.now()): boolean {
+  const last = Array.isArray(dailyDates) && dailyDates.length ? dailyDates[dailyDates.length - 1] : null;
+  if (typeof last !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(last)) return false;
+  return last >= addDays(zurichDate(new Date(now)), -DAILY_MAX_LAG_DAYS);
+}
+
 function isFresh(time: string | null, now: number): boolean {
   if (!time) return true; // unknown age: assume current
   const t = Date.parse(time);
@@ -210,38 +246,86 @@ function isFresh(time: string | null, now: number): boolean {
   return now - t <= STATION_MAX_AGE_H * 3600e3;
 }
 
+/** Last finite value of a station's daily new snow (the 24 h to ≈07:00 of the last date). */
+function lastHn(s: SnowStation): number | null {
+  const v = Array.isArray(s.hn) && s.hn.length ? s.hn[s.hn.length - 1] : null;
+  return fin(v) ? v : null;
+}
+
+/** Sum of a station's last 3 daily new-snow values (nulls left out: a lower bound); null if all are null. */
+function hn3Of(s: SnowStation): number | null {
+  if (!Array.isArray(s.hn)) return null;
+  const vals = s.hn.slice(-3).filter(fin);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) : null;
+}
+
+/** The station with the highest value (first wins on a tie); null if no station has one. */
+function maxStation(list: SnowStation[], value: (s: SnowStation) => number | null): { s: SnowStation; v: number } | null {
+  let best: { s: SnowStation; v: number } | null = null;
+  for (const s of list) {
+    const v = value(s);
+    if (v != null && fin(v) && (!best || v > best.v)) best = { s, v };
+  }
+  return best;
+}
+
+const maxFinite = (...vals: unknown[]): number | null => {
+  const f = vals.filter(fin);
+  return f.length ? Math.max(...f) : null;
+};
+
 /**
  * Flags from nearby IMIS stations (pass them nearest first, as listed in TourDetail.stations).
- * Uses the nearest station with a recent measurement for each quantity.
+ * Warnings use the most cautious station: the most new snow, the strongest wind, the thinnest snow cover of the
+ * flat-field stations and the nearest station. The green line uses the nearest flat-field station with a depth.
  */
 export function snowFlags(stations: SnowStation[], now: number = Date.now()): ConditionFlag[] {
   const flags: ConditionFlag[] = [];
   const list = (stations ?? []).filter((s) => s && isFresh(s.time, now));
   if (list.length === 0) return flags;
   const name = (s: SnowStation) => `${s.label || s.code}${fin(s.elevation) ? ` (${r0(s.elevation)} m)` : ''}`;
+  const level = (v: number): 'red' | 'orange' | null =>
+    v >= STATION_NEW_SNOW_RED_CM ? 'red' : v >= STATION_NEW_SNOW_ORANGE_CM ? 'orange' : null;
 
-  const s24 = list.find((s) => fin(s.hs24));
-  if (s24 && fin(s24.hs24)) {
-    const v = s24.hs24;
-    if (v >= STATION_NEW_SNOW_RED_CM) {
-      flags.push({ severity: 'red', text: `+${r0(v)} cm of new snow in 24 h at ${name(s24)}` });
-    } else if (v >= STATION_NEW_SNOW_ORANGE_CM) {
-      flags.push({ severity: 'orange', text: `+${r0(v)} cm of new snow in 24 h at ${name(s24)}` });
-    }
+  // New snow in 24 h: measured depth change or SLF's daily new snow, whichever is higher
+  const n24 = maxStation(list, (s) => maxFinite(s.hs24, lastHn(s)));
+  const sev24 = n24 ? level(n24.v) : null;
+  if (n24 && sev24) {
+    flags.push({ severity: sev24, text: `+${r0(n24.v)} cm of new snow in 24 h at ${name(n24.s)}` });
   }
 
-  const sw = list.find((s) => fin(s.vwMax));
-  if (sw && fin(sw.vwMax) && sw.vwMax >= STATION_GUST_ORANGE_KMH) {
-    flags.push({ severity: 'orange', text: `Strong wind measured: gusts ${r0(sw.vwMax)} km/h at ${name(sw)} — snow is being drifted` });
+  // New snow in 3 days, when it says more than the 24 h flag
+  const n72 = maxStation(list, hn3Of);
+  const sev72 = n72 ? level(n72.v) : null;
+  if (n72 && sev72 && RANK[sev72] > (sev24 ? RANK[sev24] : -1)) {
+    flags.push({
+      severity: sev72,
+      text: `+${r0(n72.v)} cm of new snow in 3 days at ${name(n72.s)} — fresh snow and drifts are easy to trigger`,
+    });
   }
 
-  const sh = list.find((s) => fin(s.hs));
-  if (sh && fin(sh.hs) && sh.hs < THIN_SNOW_CM) {
-    flags.push({ severity: 'orange', text: `Thin snow cover: ${r0(Math.max(0, sh.hs))} cm at ${name(sh)} — watch for rocks` });
+  const sw = maxStation(list, (s) => maxFinite(s.vwMax, s.gustMax));
+  if (sw && sw.v >= STATION_GUST_ORANGE_KMH) {
+    flags.push({ severity: 'orange', text: `Strong wind measured: gusts ${r0(sw.v)} km/h at ${name(sw.s)} — snow is being drifted` });
   }
 
+  // Thin snow: the lowest depth of the flat-field stations plus the nearest station with a depth, whatever its type
+  // (other slope stations read bare ground on sunny slopes, so they don't count). With no flat-field depth, every
+  // station counts, so a thin reading never turns into a green line.
+  const flat = list.filter((s) => s.type !== 'SNOW_SLOPE');
+  const nearest = list.find((s) => fin(s.hs));
+  const thinPool = flat.some((s) => fin(s.hs)) ? (nearest ? [...flat, nearest] : flat) : list;
+  let thin: SnowStation | null = null;
+  for (const s of thinPool) if (fin(s.hs) && (!thin || s.hs < (thin.hs as number))) thin = s;
+  if (thin && fin(thin.hs) && thin.hs < THIN_SNOW_CM) {
+    flags.push({ severity: 'orange', text: `Thin snow cover: ${r0(Math.max(0, thin.hs))} cm at ${name(thin)} — watch for rocks` });
+  }
+
+  const sh = flat.find((s) => fin(s.hs)) ?? list.find((s) => fin(s.hs));
   if (flags.length === 0 && sh && fin(sh.hs)) {
-    const d = s24 === sh && fin(sh.hs24) && Math.abs(sh.hs24) >= 1 ? `, ${sh.hs24 > 0 ? '+' : '−'}${Math.abs(r0(sh.hs24))} cm in 24 h` : '';
+    // Same 24 h figure as the new-snow flag and the station rows: the measured change or SLF's daily value, the higher.
+    const d24 = maxFinite(sh.hs24, lastHn(sh));
+    const d = d24 != null && Math.abs(d24) >= 1 ? `, ${d24 > 0 ? '+' : '−'}${Math.abs(r0(d24))} cm in 24 h` : '';
     flags.push({ severity: 'green', text: `Snow depth ${r0(sh.hs)} cm at ${name(sh)}${d}` });
   }
   return sortFlags(flags);

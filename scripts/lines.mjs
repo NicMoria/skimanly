@@ -123,3 +123,28 @@ export function buildLines(tracks, tolM = 10) {
 export function sectionSummitsFile(sections, generatedAt) {
   return { v: 1, generatedAt, points: (sections ?? []).map((s) => [s.lat, s.lon, s.el]) };
 }
+
+/**
+ * public/data/sections-search.json (contract: SectionSearchFile): the sections named "Route near <summit>" of
+ * tour-lines.json, for the search. `names` = the summit names (first-seen order); rows [n, nameIdx, lat, lon, el, lo,
+ * g] in the order of the entries, values as in the entry (id `sn-<n>`). "Ski route section" (no summit within reach)
+ * is left out: there is nothing to search it by.
+ */
+export function sectionSearchFile(sections, generatedAt) {
+  const names = [];
+  const nameIdx = new Map();
+  const s = [];
+  for (const e of sections ?? []) {
+    const name = /^Route near (.+)$/.exec(e?.n ?? '')?.[1];
+    const n = /^sn-(\d+)$/.exec(e?.id ?? '')?.[1];
+    if (!name || !n) continue;
+    let k = nameIdx.get(name);
+    if (k === undefined) {
+      k = names.length;
+      names.push(name);
+      nameIdx.set(name, k);
+    }
+    s.push([Number(n), k, e.lat, e.lon, e.el, e.lo, e.g]);
+  }
+  return { v: 1, generatedAt, names, s };
+}

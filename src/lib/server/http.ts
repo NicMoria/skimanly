@@ -6,6 +6,8 @@
 
 /** CDN caching for live data that changes every ~30 min (weather, snow stations). */
 export const CACHE_LIVE = 'public, s-maxage=1800, stale-while-revalidate=3600';
+/** CDN caching for a live answer missing a part that failed upstream (e.g. /api/snow without daily snow): retried soon. */
+export const CACHE_SHORT = 'public, s-maxage=60, stale-while-revalidate=60';
 /** CDN caching for slow-changing reference data (geocoding). */
 export const CACHE_DAY = 'public, s-maxage=86400, stale-while-revalidate=86400';
 export const NO_STORE = 'no-store';
