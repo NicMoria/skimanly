@@ -82,7 +82,8 @@ const DEFAULT_LAYERS: LayerPrefs = {
 
 function validateLayers(v: unknown): LayerPrefs {
   const o = (v ?? {}) as Partial<LayerPrefs>;
-  const base: BaseStyle = o.base === 'topo' || o.base === 'aerial' || o.base === 'winter' ? o.base : 'winter';
+  // An old saved "Summer" (topo) choice falls back to the winter map.
+  const base: BaseStyle = o.base === 'aerial' || o.base === 'winter' ? o.base : 'winter';
   const ov = (o.overlays ?? {}) as Partial<MapOverlays>;
   const b = (x: unknown, d: boolean) => (typeof x === 'boolean' ? x : d);
   return {

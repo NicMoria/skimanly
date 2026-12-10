@@ -11,7 +11,6 @@ const PREVIEW = (layer: string) =>
 
 const BASES: { id: BaseStyle; label: string; layer: string }[] = [
   { id: 'winter', label: 'Winter', layer: 'ch.swisstopo.pixelkarte-farbe-winter' },
-  { id: 'topo', label: 'Summer', layer: 'ch.swisstopo.pixelkarte-farbe' },
   { id: 'aerial', label: 'Aerial', layer: 'ch.swisstopo.swissimage' },
 ];
 
@@ -93,7 +92,7 @@ export default function LayersSheet({
 }) {
   return (
     <Modal open={open} onClose={onClose} title="Map">
-      <div role="radiogroup" aria-label="Base map" className="grid grid-cols-3 gap-3 pt-1">
+      <div role="radiogroup" aria-label="Base map" className="grid grid-cols-2 gap-3 pt-1">
         {BASES.map((b) => {
           const active = base === b.id;
           return (

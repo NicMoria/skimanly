@@ -345,7 +345,7 @@ export interface GuideRequest {
 
 // ─────────────────────────── UI contract: map component ───────────────────────────
 
-export type BaseStyle = 'winter' | 'topo' | 'aerial';
+export type BaseStyle = 'winter' | 'aerial'; // winter only: no summer map
 
 export interface MapOverlays {
   slope: boolean; // swisstopo slope classes ≥30° (ch.swisstopo.hangneigung-ueber_30)

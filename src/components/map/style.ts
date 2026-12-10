@@ -33,7 +33,6 @@ const wmts = (layer: string, fmt: 'jpeg' | 'png') =>
 
 export const BASE_LAYERS: Record<BaseStyle, string> = {
   winter: 'base-winter',
-  topo: 'base-topo',
   aerial: 'base-aerial',
 };
 
@@ -174,7 +173,6 @@ const vis = (on: boolean) => (on ? 'visible' : 'none') as 'visible' | 'none';
 export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecification {
   const sources: Record<string, SourceSpecification> = {
     'src-winter': raster('ch.swisstopo.pixelkarte-farbe-winter', 'jpeg', 18),
-    'src-topo': raster('ch.swisstopo.pixelkarte-farbe', 'jpeg', 18),
     'src-aerial': raster('ch.swisstopo.swissimage', 'jpeg', 19),
     'src-slope': raster('ch.swisstopo.hangneigung-ueber_30', 'png', 17),
     'src-skiroutes': raster('ch.swisstopo-karto.skitouren', 'png', 17),
@@ -225,13 +223,6 @@ export function buildStyle(base: BaseStyle, overlays: MapOverlays): StyleSpecifi
       type: 'raster',
       source: 'src-winter',
       layout: { visibility: vis(base === 'winter') },
-      paint: { 'raster-fade-duration': 250 },
-    },
-    {
-      id: BASE_LAYERS.topo,
-      type: 'raster',
-      source: 'src-topo',
-      layout: { visibility: vis(base === 'topo') },
       paint: { 'raster-fade-duration': 250 },
     },
     {

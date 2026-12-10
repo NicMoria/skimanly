@@ -77,7 +77,7 @@ This is a decision aid, never a guarantee: the UI always shows the disclaimer an
 - EAWS danger levels: 1 `#ccff66`, 2 `#ffff00`, 3 `#ff9900`, 4 `#ff0000`, 5 `#9102ff` (5 also uses black/red checker in print — solid is fine here).
 
 ## Map (MapLibre GL v5)
-Base: swisstopo winter national map `ch.swisstopo.pixelkarte-farbe-winter` (jpeg) · topo `ch.swisstopo.pixelkarte-farbe` (jpeg) · aerial `ch.swisstopo.swissimage` (jpeg).
+Base: swisstopo winter national map `ch.swisstopo.pixelkarte-farbe-winter` (jpeg) · aerial `ch.swisstopo.swissimage` (jpeg). Winter only: there is no summer map.
 Overlays (png): `ch.swisstopo.hangneigung-ueber_30`, `ch.swisstopo-karto.skitouren`, `ch.bafu.wrz-wildruhezonen_portal`.
 Tile URL: `https://wmts.geo.admin.ch/1.0.0/{layer}/default/current/3857/{z}/{x}/{y}.{fmt}` (CORS ok, no key, attribution "© swisstopo").
 3D terrain: raster-dem `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`, encoding `terrarium`, maxzoom 15 (attribution "Terrain: Mapzen / AWS Open Data").

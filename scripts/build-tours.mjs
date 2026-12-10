@@ -1289,7 +1289,7 @@ async function readRoutes(gpkgFile) {
   const res = db.exec(`
     SELECT fid, geom, name, name_de, name_en, target_name, target_altitude, ascent_altitude, descent_altitude,
            ascent_time_label, difficulty_de, url_sac_de, source
-    FROM ski_routes_2056 ORDER BY fid`);
+    FROM ski_routes_2056 WHERE discipline = 'ski_tour' ORDER BY fid`); // ski tours only, never snowshoe or summer routes
   db.close();
   const cols = res[0].columns;
   const rows = res[0].values.map((v) => Object.fromEntries(cols.map((c, i) => [c, v[i]])));
