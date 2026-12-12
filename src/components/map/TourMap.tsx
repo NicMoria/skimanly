@@ -3,7 +3,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type { DangerLevel, MapAltRoute, RiskClass, TourDetail, TourIndexEntry, TourMapProps } from '@/lib/types';
+import type {
+  DangerLevel,
+  MapAltRoute,
+  RiskClass,
+  SnowMapLayerId,
+  TourDetail,
+  TourIndexEntry,
+  TourMapProps,
+} from '@/lib/types';
 import { MAP_BACKGROUND, USER_BLUE } from './colors';
 import {
   CH_CENTER,
@@ -12,6 +20,7 @@ import {
   type Stops,
   bearingBetween,
   dangerColorExpression,
+  dangerLevelExpression,
   initialZoomFor,
   maxBoundsFor,
   minZoomFor,
@@ -20,6 +29,7 @@ import {
   routeLineFeatures,
   sectionIds,
   solidStops,
+  summitGroups,
   toursToGeoJSON,
   trackBounds,
   trackLine,
@@ -27,11 +37,18 @@ import {
 } from './geo';
 import { MapUnavailable } from '../Overlays';
 import { DONUT_PREFIX, PIXEL_RATIO, drawDonut } from './images';
+import { emptyMapTap, spotLooksForArea } from './map-tap';
+import RestrictedCard from './RestrictedCard';
+import { RESTRICTED_MIN_ZOOM, lookupRestricted, tilePixelHit, type RestrictedResult } from './restricted';
 import SnowMapPanel, { popupInFront } from './SnowMapPanel';
-import { dailySnowState, snowToGeoJSON } from './snow-layer';
+import { dailySnowState, snowStationMode, snowToGeoJSON } from './snow-layer';
+import { cellCenter, gridCorners, gridImageUrl, gridValueAt, isPastLayer } from './snowmap-image';
+import { cellElevation, loadRegions, regionAt } from './snowmap-probe';
+import type { SnowSpot } from './snowmap-text';
 import {
   GLYPH_PREFIX,
   L,
+  METEOSWISS_ATTR,
   NET_MIN_ZOOM,
   OVERLAY_LAYERS,
   S,
@@ -39,7 +56,11 @@ import {
   TAP_LAYERS,
   TERRAIN_EXAGGERATION,
   buildStyle,
+  netPaint,
+  snowMapVisibility,
+  restrictedOpacity,
   snowSelFilter,
+  tourLabelFilter,
 } from './style';
 
 /** Height of the floating search bar the shell draws over the top of the map. */
@@ -55,6 +76,16 @@ type GeoJSONSource = maplibregl.GeoJSONSource;
 const NO_ALTS: MapAltRoute[] = [];
 const NO_STATIONS: TourMapProps['snowStations'] = [];
 type CameraTarget = { id: string; detail: TourDetail };
+type LonLat = { lon: number; lat: number };
+type GridImageState = {
+  /** Layer whose grid should show (null = none). */
+  wanted: SnowMapLayerId | null;
+  /** Image last handed to the image source: key (bbox + data URL), URL and layer. */
+  requested: { key: string; url: string; layer: SnowMapLayerId } | null;
+  /** Layer of the image the source has loaded (null: the placeholder, or nothing yet). */
+  loaded: SnowMapLayerId | null;
+};
+const NO_GRID_IMAGE: GridImageState = { wanted: null, requested: null, loaded: null };
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -139,6 +170,8 @@ export default function TourMap(props: TourMapProps) {
   const alternatives = props.alternatives ?? NO_ALTS;
   const regionLevels = useStableRecord<DangerLevel>(props.regionLevels);
   const snowStations = props.snowStations ?? NO_STATIONS;
+  const snowLayer: SnowMapLayerId = props.snowLayer ?? 'depth';
+  const stationMode = snowStationMode(snowLayer);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -172,10 +205,30 @@ export default function TourMap(props: TourMapProps) {
   const regionsStateRef = useRef<'idle' | 'loading' | 'done'>('idle');
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const pendingPaddingRef = useRef<(() => void) | null>(null);
-  // Snow station whose card is open (code). The ref serves the map's tap handler, registered once.
+  // Snow station whose card is open (code).
   const [snowSel, setSnowSel] = useState<string | null>(null);
-  const snowSelRef = useRef(snowSel);
-  snowSelRef.current = snowSel;
+  // Spot on the snow map whose card is open (where the finger landed); the card reads the grid there.
+  const [spotAt, setSpotAt] = useState<LonLat | null>(null);
+  // A wildlife or firing area under the open spot (its tile pixel): the spot card offers its rules. The very spot object,
+  // so a newer spot never shows an older spot's answer.
+  const [spotArea, setSpotArea] = useState<LonLat | null>(null);
+  const spotAreaReqRef = useRef<AbortController | null>(null);
+  /** Opens the restricted-area card for a point (set once the map is up; the spot card's area line calls it). */
+  const openRestrictedRef = useRef<((at: maplibregl.LngLat) => void) | null>(null);
+  // A tap on a wildlife or firing area: its card (loading, found, or "check the rules on site"); null = none.
+  const [restrictedCard, setRestrictedCard] = useState<Exclude<RestrictedResult, { state: 'none' }> | null>(null);
+  // The lookup in flight (a newer tap, closing the card or switching the layer off cancels it).
+  const restrictedReqRef = useRef<AbortController | null>(null);
+  // Whether a station or spot card is on screen (set below, once the cards are worked out): a tap elsewhere closes a
+  // card only when one is shown, never an invisible one (e.g. a spot whose layer failed to load).
+  const cardShownRef = useRef(false);
+  // Snow map visibility, read by handlers registered once: overlay on, stations fit the layer, and which grid image
+  // is wanted / requested / loaded. The raster shows once an image of the current layer is in (a refresh of the same
+  // layer keeps the older image until the new one is in), never another layer's image under this layer's legend. The
+  // danger switch is here too: its fill gives way to outlines only while the raster is drawn. Starts as the style was
+  // built, until the overlays effect sets it (a sourcedata event can come first).
+  const snowVisRef = useRef({ snow: overlays.snow, stations: stationMode !== 'off', danger: overlays.danger });
+  const gridImgRef = useRef<GridImageState>({ ...NO_GRID_IMAGE });
 
   // ─────────────── helpers bound to the live map ───────────────
 
@@ -418,6 +471,21 @@ export default function TourMap(props: TourMapProps) {
     return travelled;
   };
 
+  /** Shows / hides the snow map's layers (see snowVisRef, gridImgRef). */
+  const applySnowVisibility = (map: maplibregl.Map) => {
+    const v = snowVisRef.current;
+    const g = gridImgRef.current;
+    const set = (id: string, on: boolean) => {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    };
+    // the danger layers go by whether the raster is drawn: while it loads (or failed), the danger fill stays
+    const shown = snowMapVisibility({ ...v, gridShown: !!g.wanted && g.loaded === g.wanted });
+    for (const [id, on] of Object.entries(shown)) set(id, on);
+    // the wildlife and firing areas dim under a drawn raster (their tint would shift its classes); visibility stays
+    // with their switch, so a tap still finds them (restrictedOn)
+    if (map.getLayer(L.restricted)) map.setPaintProperty(L.restricted, 'raster-opacity', restrictedOpacity(shown[L.snowGrid]));
+  };
+
   const setInteractivity3d = (map: maplibregl.Map, on: boolean) => {
     if (on) {
       map.dragRotate.enable();
@@ -447,7 +515,7 @@ export default function TourMap(props: TourMapProps) {
     try {
       map = new maplibregl.Map({
         container: el,
-        style: buildStyle(p.overlays),
+        style: buildStyle(p.overlays, { snowLayer: p.snowLayer ?? 'depth' }),
         center: CH_CENTER,
         zoom: Math.max(minZoom, initialZoomFor(w, h, TOP_INSET / 2, pb)),
         minZoom,
@@ -471,7 +539,10 @@ export default function TourMap(props: TourMapProps) {
     map.setPadding({ top: 0, bottom: pb, left: 0, right: 0 });
     setInteractivity3d(map, false);
     map.getCanvas().setAttribute('aria-label', 'Map of ski tours in Switzerland');
-    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: SLF_ATTR }), 'bottom-left');
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: true, customAttribution: [SLF_ATTR, METEOSWISS_ATTR] }),
+      'bottom-left',
+    );
 
     const coarse = !!window.matchMedia?.('(pointer: coarse)').matches;
     const canHover = !!window.matchMedia?.('(hover: hover)').matches;
@@ -485,6 +556,15 @@ export default function TourMap(props: TourMapProps) {
           ? drawDonut(e.id)
           : null;
       if (img) map.addImage(e.id, img, { pixelRatio: PIXEL_RATIO });
+    });
+
+    // The snow map image finished loading: show it if it is the current layer's.
+    map.on('sourcedata', (e: maplibregl.MapSourceDataEvent) => {
+      if (e.sourceId !== S.snowGrid || e.sourceDataType !== 'metadata' || mapRef.current !== map) return;
+      const src = map.getSource(S.snowGrid) as maplibregl.ImageSource | undefined;
+      const g = gridImgRef.current;
+      g.loaded = src && g.requested && src.url === g.requested.url ? g.requested.layer : null;
+      applySnowVisibility(map);
     });
 
     // Tile / network failures (offline, edge tiles, missing optional data) stay silent.
@@ -578,30 +658,117 @@ export default function TourMap(props: TourMapProps) {
       return best;
     };
 
+    /** The snow map under the finger: the spot, if the drawn grid has a value (or a grey "no value") there. */
+    const tapSpot = (at: maplibregl.LngLat): LonLat | null => {
+      const p = propsRef.current;
+      const grid = p.snowMap;
+      if (!p.overlays.snow || !grid || grid.layer !== (p.snowLayer ?? 'depth')) return null;
+      if (!map.getLayer(L.snowGrid) || map.getLayoutProperty(L.snowGrid, 'visibility') === 'none') return null;
+      try {
+        const v = gridValueAt(grid, at.lng, at.lat);
+        // a value, or a pixel inside Switzerland without one (grey: the card says so)
+        return v && (v.cm != null || v.missing) ? { lon: at.lng, lat: at.lat } : null;
+      } catch {
+        return null;
+      }
+    };
+
+    /** The wildlife and firing areas are on and drawn at this zoom. */
+    const restrictedOn = () =>
+      !!map.getLayer(L.restricted) &&
+      map.getLayoutProperty(L.restricted, 'visibility') !== 'none' &&
+      map.getZoom() >= RESTRICTED_MIN_ZOOM;
+
+    /**
+     * Look for a wildlife or firing area under the finger (restricted.ts); none there → what a plain tap does (not when
+     * asked from the spot card: that tap was on the card, not the map).
+     */
+    const tapRestricted = (at: maplibregl.LngLat, fromCard = false) => {
+      restrictedReqRef.current?.abort();
+      const ctrl = new AbortController();
+      restrictedReqRef.current = ctrl;
+      const b = map.getBounds();
+      const c = map.getContainer();
+      const live = () => mapRef.current === map && restrictedReqRef.current === ctrl && !ctrl.signal.aborted;
+      lookupRestricted(
+        {
+          lon: at.lng,
+          lat: at.lat,
+          zoom: map.getZoom(),
+          bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
+          width: c.clientWidth,
+          height: c.clientHeight,
+        },
+        { signal: ctrl.signal, onArea: () => live() && setRestrictedCard({ state: 'loading' }) },
+      ).then((r) => {
+        if (!live()) return;
+        restrictedReqRef.current = null;
+        if (r.state === 'none') {
+          setRestrictedCard(null);
+          // what a plain tap does, unless something opened meanwhile (a tour from the list) that it would close
+          if (!fromCard && !propsRef.current.mapTapDismisses) propsRef.current.onMapClick?.();
+        } else setRestrictedCard(r);
+      });
+    };
+    openRestrictedRef.current = (at) => tapRestricted(at, true);
+
+    /** A spot card opened where the areas are drawn: look at the area tile's pixel there (cached: the map just drew it). */
+    const lookForSpotArea = (spot: LonLat) => {
+      const ctrl = new AbortController();
+      spotAreaReqRef.current = ctrl;
+      tilePixelHit(spot.lon, spot.lat, map.getZoom(), ctrl.signal).then((hit) => {
+        if (mapRef.current !== map || spotAreaReqRef.current !== ctrl || ctrl.signal.aborted) return;
+        spotAreaReqRef.current = null;
+        if (hit) setSpotArea(spot);
+      });
+    };
+
+    /** Closes the restricted-area card and drops its lookup. */
+    const closeRestricted = () => {
+      restrictedReqRef.current?.abort();
+      restrictedReqRef.current = null;
+      setRestrictedCard(null);
+    };
+
     map.on('click', (e: maplibregl.MapMouseEvent) => {
       const feats = map.queryRenderedFeatures(hitBox(e.point, coarse ? 18 : 7), {
         layers: tapLayers().filter((id) => id !== L.netHit),
       });
       if (!feats.length) {
-        // Tour pins, route lines and the open route win over snow stations.
+        // Tour pins, route lines and the open route win over snow stations, stations over the snow map, and the snow
+        // map over the wildlife and firing areas; a card on screen closes first, and a tap the app uses to dismiss
+        // something (search, open tour, full sheet) goes to onMapClick before the snow map can take it (map-tap.ts).
         if (tapLines(e.point)) {
           setSnowSel(null);
+          setSpotAt(null);
+          closeRestricted();
           return;
         }
-        const station = onOpenRoute(e.point) ? null : tapStation(e.point);
-        if (station) {
-          setSnowSel(station);
-          return;
-        }
-        // A tap elsewhere closes an open station card, and only that.
-        if (snowSelRef.current) {
-          setSnowSel(null);
-          return;
-        }
-        propsRef.current.onMapClick?.();
+        const onRoute = onOpenRoute(e.point);
+        const station = onRoute ? null : tapStation(e.point);
+        const spot = onRoute || station ? null : tapSpot(e.lngLat);
+        const action = emptyMapTap({
+          station: !!station,
+          cardShown: cardShownRef.current,
+          dismisses: !!propsRef.current.mapTapDismisses,
+          spot: !!spot,
+          restricted: !onRoute && restrictedOn(),
+        });
+        setSnowSel(action === 'station' ? station : null);
+        setSpotAt(action === 'spot' ? spot : null);
+        spotAreaReqRef.current?.abort();
+        spotAreaReqRef.current = null;
+        setSpotArea(null);
+        closeRestricted();
+        // the snow map takes the tap, but an area under it stays a tap away: the spot card offers its rules
+        if (spot && spotLooksForArea(action, !onRoute && restrictedOn())) lookForSpotArea(spot);
+        if (action === 'restricted') tapRestricted(e.lngLat);
+        if (action === 'mapClick') propsRef.current.onMapClick?.();
         return;
       }
       setSnowSel(null);
+      setSpotAt(null);
+      closeRestricted();
       // Nearest feature wins; on a tie prefer selected > summit > other route > cluster.
       let best = feats[0];
       let bestScore = Infinity;
@@ -677,6 +844,12 @@ export default function TourMap(props: TourMapProps) {
       focusKeyRef.current = null;
       regionsStateRef.current = 'idle';
       pendingPaddingRef.current = null;
+      gridImgRef.current = { ...NO_GRID_IMAGE };
+      restrictedReqRef.current?.abort();
+      restrictedReqRef.current = null;
+      spotAreaReqRef.current?.abort();
+      spotAreaReqRef.current = null;
+      openRestrictedRef.current = null;
       mapRef.current = null;
       setLoadedMap(null);
       map.remove();
@@ -720,13 +893,9 @@ export default function TourMap(props: TourMapProps) {
     } else {
       src?.setData(EMPTY_FC);
     }
-    // The selected summit has its own, larger label.
-    map.setFilter(
-      L.tourLabel,
-      selectedId
-        ? ['all', ['!', ['has', 'point_count']], ['!=', ['get', 'id'], selectedId]]
-        : ['!', ['has', 'point_count']],
-    );
+    // The selected summit has its own, larger label: no other label for its summit (one label per summit, geo.ts
+    // summitGroups).
+    map.setFilter(L.tourLabel, tourLabelFilter(selectedId ? summitGroups(tours).byId.get(selectedId) ?? selectedId : null));
     const dim = selectedId ? 0.5 : 1;
     map.setPaintProperty(L.tourPoint, 'circle-opacity', dim);
     map.setPaintProperty(L.tourPoint, 'circle-stroke-opacity', dim);
@@ -734,7 +903,7 @@ export default function TourMap(props: TourMapProps) {
     map.setPaintProperty(L.tourGlyph, 'icon-opacity', dim);
     map.setPaintProperty(L.cluster, 'icon-opacity', selectedId ? 0.65 : 1);
     map.setPaintProperty(L.cluster, 'text-opacity', selectedId ? 0.65 : 1);
-  }, [loadedMap, selectedId, tourById, ratings, selectedRoute]);
+  }, [loadedMap, selectedId, tourById, tours, ratings, selectedRoute]);
 
   // If the track takes a moment to load, bring an off-screen selection into view anyway.
   useEffect(() => {
@@ -808,14 +977,18 @@ export default function TourMap(props: TourMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, lines]);
 
-  // With a route open, the network steps back so the open route and its alternatives stand out.
+  // With a route open, the network steps back so the open route and its alternatives stand out; over the snow map its
+  // white casing is stronger, so the blue lines stay readable on the blue / violet depth classes (style.ts netPaint).
+  const snowOn = overlays.snow;
   useEffect(() => {
     const map = getLive();
     if (!map) return;
-    const k = selectedId ? 0.45 : 1;
-    map.setPaintProperty(L.netLine, 'line-opacity', ['interpolate', ['linear'], ['zoom'], 10, 0.55 * k, 12, 0.9 * k]);
-    map.setPaintProperty(L.netCasing, 'line-opacity', ['interpolate', ['linear'], ['zoom'], 10, 0.35 * k, 12, 0.7 * k]);
-  }, [loadedMap, selectedId]);
+    const p = netPaint({ open: !!selectedId, snow: snowOn });
+    map.setPaintProperty(L.netLine, 'line-opacity', p.lineOpacity);
+    map.setPaintProperty(L.netCasing, 'line-opacity', p.casingOpacity);
+    map.setPaintProperty(L.netCasing, 'line-width', p.casingWidth);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, selectedId, snowOn]);
 
   // ─────────────── selected route ───────────────
 
@@ -872,14 +1045,20 @@ export default function TourMap(props: TourMapProps) {
 
   // ─────────────── overlays ───────────────
 
-  const { slope, skiRoutes, wildlife, danger, snow } = overlays;
+  const { slope, skiRoutes, restricted, access, danger, snow } = overlays;
   useEffect(() => {
     const map = getLive();
     if (!map) return;
-    const state: Record<keyof typeof OVERLAY_LAYERS, boolean> = { slope, skiRoutes, wildlife, danger, snow };
+    const state: Record<keyof typeof OVERLAY_LAYERS, boolean> = { slope, skiRoutes, restricted, access, danger, snow };
     (Object.keys(OVERLAY_LAYERS) as (keyof typeof OVERLAY_LAYERS)[]).forEach((k) => {
+      // the snow map's grid and stations have conditions of their own (below); the danger layers depend on it too
+      if (k === 'snow' || k === 'danger') return;
       for (const id of OVERLAY_LAYERS[k]) map.setLayoutProperty(id, 'visibility', state[k] ? 'visible' : 'none');
     });
+    // Danger: a fill, or outlines in the danger colour over a drawn snow raster (style.ts dangerLayers): with the rest
+    // of the snow map's layers, since it goes by whether the raster is in.
+    snowVisRef.current = { snow, stations: stationMode !== 'off', danger };
+    applySnowVisibility(map);
 
     // Region polygons are only fetched the first time the danger overlay is switched on.
     if (danger && regionsStateRef.current === 'idle') {
@@ -899,12 +1078,24 @@ export default function TourMap(props: TourMapProps) {
           if (mapRef.current === map) regionsStateRef.current = 'idle';
         });
     }
-  }, [loadedMap, slope, skiRoutes, wildlife, danger, snow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, slope, skiRoutes, restricted, access, danger, snow, stationMode]);
+
+  // The restricted-area card closes (and its lookup stops) when the layer goes off.
+  useEffect(() => {
+    if (restricted) return;
+    restrictedReqRef.current?.abort();
+    restrictedReqRef.current = null;
+    setRestrictedCard(null);
+  }, [restricted]);
 
   useEffect(() => {
     const map = getLive();
     if (!map) return;
-    map.setPaintProperty(L.dangerFill, 'fill-color', dangerColorExpression(regionLevels));
+    const colors = dangerColorExpression(regionLevels);
+    map.setPaintProperty(L.dangerFill, 'fill-color', colors);
+    map.setPaintProperty(L.dangerEdge, 'line-color', colors);
+    map.setLayoutProperty(L.dangerEdge, 'line-sort-key', dangerLevelExpression(regionLevels));
   }, [loadedMap, regionLevels]);
 
   // ─────────────── snow depth (SLF stations) ───────────────
@@ -938,16 +1129,17 @@ export default function TourMap(props: TourMapProps) {
   // measured change only, and the legend and card say so (SnowMapPanel dailyNotice).
   const { current: dailyCurrent, lastDate: dailyLastDate } = dailySnowState(props.snowDailyDates, now);
   const snowFC = useMemo(
-    () => snowToGeoJSON(snowStations, { now, dailyCurrent }),
-    [snowStations, now, dailyCurrent],
+    () => snowToGeoJSON(snowStations, { now, dailyCurrent, mode: stationMode }),
+    [snowStations, now, dailyCurrent, stationMode],
   );
   // The clock ticks every minute: hand the map new data only when what it draws changes.
   const snowSig = useMemo(
     () =>
+      `${stationMode}:` +
       snowFC.features
         .map((f) => `${f.properties?.code}|${f.properties?.cls}|${f.properties?.label}|${f.properties?.fresh}`)
         .join(';'),
-    [snowFC],
+    [snowFC, stationMode],
   );
   useEffect(() => {
     const map = getLive();
@@ -956,10 +1148,11 @@ export default function TourMap(props: TourMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, snowStations, snowSig]);
 
-  // The station card: closed when the overlay goes off or the station drops out of the data.
+  // The station card: closed when the overlay goes off, the layer hides the stations or the station drops out.
   const selStation = useMemo(
-    () => (snow && snowSel ? snowStations.find((s) => s.code === snowSel) ?? null : null),
-    [snow, snowSel, snowStations],
+    () =>
+      snow && stationMode !== 'off' && snowSel ? snowStations.find((s) => s.code === snowSel) ?? null : null,
+    [snow, stationMode, snowSel, snowStations],
   );
   useEffect(() => {
     if (snowSel && !selStation) setSnowSel(null);
@@ -970,19 +1163,125 @@ export default function TourMap(props: TourMapProps) {
     map.setFilter(L.snowSel, snowSelFilter(selStation ? selStation.code : null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, selStation]);
-  // Escape closes the card (capture + preventDefault: not the open tour as well). A modal, menu or search in front
-  // closes first: they handle their own Escape.
+
+  // ─────────────── snow map grid (/api/snowmap) ───────────────
+
+  // Only the current layer's grid is ever drawn (or read by the tap card).
+  const shownGrid = snow && props.snowMap && props.snowMap.layer === snowLayer ? props.snowMap : null;
+  const gridUrl = useMemo(() => (shownGrid ? gridImageUrl(shownGrid) : null), [shownGrid]);
+  // With the layer: two layers can draw the same picture (no new snow anywhere), and each must still count as loaded.
+  const gridKey = shownGrid && gridUrl ? `${shownGrid.layer}|${shownGrid.bbox.join(',')}|${gridUrl}` : null;
   useEffect(() => {
-    if (!selStation) return;
+    const map = getLive();
+    if (!map) return;
+    const g = gridImgRef.current;
+    // Another layer (or none): the raster hides until that layer's image is in.
+    g.wanted = shownGrid && gridUrl ? shownGrid.layer : null;
+    const src = map.getSource(S.snowGrid) as maplibregl.ImageSource | undefined;
+    if (src && shownGrid && gridUrl && gridKey && g.requested?.key !== gridKey) {
+      g.requested = { key: gridKey, url: gridUrl, layer: shownGrid.layer };
+      src.updateImage({ url: gridUrl, coordinates: gridCorners(shownGrid) });
+    }
+    applySnowVisibility(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, gridKey]);
+
+  // The spot card: what the grid says where the finger landed. Past layers add the spot's height and SLF's numbers for
+  // its region (fetched once per pixel). Closed when the overlay goes off.
+  const spotOpen = snow ? spotAt : null;
+  useEffect(() => {
+    if (!snow && spotAt) setSpotAt(null);
+  }, [snow, spotAt]);
+  const spotCell = useMemo(() => {
+    if (!spotOpen || !shownGrid) return null;
+    try {
+      return gridValueAt(shownGrid, spotOpen.lon, spotOpen.lat);
+    } catch {
+      return null;
+    }
+  }, [spotOpen, shownGrid]);
+  const extraKey =
+    spotCell && shownGrid && isPastLayer(shownGrid.layer) ? `${shownGrid.bbox.join(',')}|${spotCell.col},${spotCell.row}` : null;
+  const [spotExtra, setSpotExtra] = useState<{ key: string; elevation: number | null; region: string | null } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!extraKey || !shownGrid || !spotCell || spotExtra?.key === extraKey) return;
+    let alive = true;
+    const { col, row } = spotCell;
+    const [clon, clat] = cellCenter(shownGrid, col, row);
+    Promise.all([
+      cellElevation(shownGrid, col, row).catch(() => null),
+      loadRegions()
+        .then((fc) => regionAt(fc, clon, clat))
+        .catch(() => null),
+    ]).then(([elevation, region]) => {
+      if (alive) setSpotExtra({ key: extraKey, elevation, region });
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extraKey]);
+  const spot = useMemo<SnowSpot | null>(() => {
+    if (!spotOpen) return null;
+    if (!shownGrid) return props.snowMapStatus === 'error' ? null : { layer: snowLayer, state: 'loading' };
+    const base = {
+      layer: snowLayer,
+      source: shownGrid.source,
+      stations: shownGrid.stations,
+      partForecast: !!shownGrid.partForecast,
+      from: shownGrid.from,
+      to: shownGrid.to,
+    };
+    if (!spotCell || spotCell.cm == null) return { ...base, state: 'none', missing: !!spotCell?.missing };
+    const extra = spotExtra && spotExtra.key === extraKey ? spotExtra : null;
+    return {
+      ...base,
+      state: 'ok',
+      cm: spotCell.cm,
+      capped: spotCell.capped,
+      elevation: extra?.elevation ?? null,
+      region: extra?.region ? shownGrid.regions?.[extra.region] ?? null : null,
+    };
+  }, [spotOpen, shownGrid, spotCell, spotExtra, extraKey, snowLayer, props.snowMapStatus]);
+  // The layer failed to load: its card can't show, so forget the spot (no invisible card that eats the next tap or
+  // pops back after "Try again").
+  useEffect(() => {
+    if (spotAt && snow && !shownGrid && props.snowMapStatus === 'error') setSpotAt(null);
+  }, [spotAt, snow, shownGrid, props.snowMapStatus]);
+  // The ring where the finger landed.
+  useEffect(() => {
+    const map = getLive();
+    if (!map) return;
+    (map.getSource(S.snowProbe) as GeoJSONSource | undefined)?.setData(
+      spot && spotOpen ? pointFC(spotOpen.lon, spotOpen.lat, {}) : EMPTY_FC,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, spot ? spotOpen : null]);
+
+  // Escape closes a card (capture + preventDefault: not the open tour as well). A modal, menu or search in front
+  // closes first: they handle their own Escape.
+  const cardOpen = !!selStation || !!spot || !!restrictedCard;
+  cardShownRef.current = cardOpen;
+  const closeRestrictedCard = () => {
+    restrictedReqRef.current?.abort();
+    restrictedReqRef.current = null;
+    setRestrictedCard(null);
+  };
+  useEffect(() => {
+    if (!cardOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (popupInFront(document)) return;
       e.preventDefault();
       setSnowSel(null);
+      setSpotAt(null);
+      closeRestrictedCard();
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [selStation]);
+  }, [cardOpen]);
 
   // ─────────────── 3D terrain ───────────────
 
@@ -1099,6 +1398,17 @@ export default function TourMap(props: TourMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedMap, bottomPadding]);
 
+  /** The spot card's area line: the area's card replaces the spot's. */
+  const openSpotArea = () => {
+    const at = spotArea;
+    if (!at) return;
+    setSpotAt(null);
+    setSpotArea(null);
+    openRestrictedRef.current?.(new maplibregl.LngLat(at.lon, at.lat));
+  };
+
+  const restrictedCardEl = restrictedCard ? <RestrictedCard result={restrictedCard} onClose={closeRestrictedCard} /> : null;
+
   return (
     <div
       className="skt-map relative h-full w-full overflow-hidden"
@@ -1113,6 +1423,8 @@ export default function TourMap(props: TourMapProps) {
       <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
       {snow && !failed ? (
         <SnowMapPanel
+          card={restrictedCardEl}
+          onCloseCard={closeRestrictedCard}
           stations={snowStations}
           now={now}
           dailyCurrent={dailyCurrent}
@@ -1123,7 +1435,17 @@ export default function TourMap(props: TourMapProps) {
           selected={selStation}
           onCloseStation={() => setSnowSel(null)}
           tour={selectedId}
+          layer={snowLayer}
+          onLayer={props.onSnowLayer}
+          grid={shownGrid}
+          gridStatus={props.snowMapStatus}
+          onRetryGrid={props.onRetrySnowMap}
+          spot={spot}
+          onCloseSpot={() => setSpotAt(null)}
+          onSpotArea={spotArea && spotArea === spotOpen ? openSpotArea : undefined}
         />
+      ) : restrictedCardEl && !failed ? (
+        <div className="skt-snow flex flex-col">{restrictedCardEl}</div>
       ) : null}
       {failed ? <MapUnavailable text="The map can’t start on this device. The tour list still works." /> : null}
       <style>{MAP_CSS}</style>

@@ -14,6 +14,7 @@ import {
   type SectionSummitsFile,
   type SummitPoint,
 } from '@/lib/server/weather';
+import { zurichDate } from '@/lib/format';
 import type { TourIndexFile, TourLinesFile } from '@/lib/types';
 
 const read = <T,>(p: string): T => JSON.parse(readFileSync(p, 'utf8')) as T;
@@ -96,10 +97,12 @@ describe('weather lookup for sections', () => {
 });
 
 describe('GET /api/weather for a section', () => {
+  // The route drops model days before today (Europe/Zurich), so the fixture must be dated today.
+  const today = zurichDate(new Date());
   const openMeteo = {
     elevation: 2500,
-    daily: { time: ['2026-12-10'], temperature_2m_max: [-2], temperature_2m_min: [-8] },
-    hourly: { time: ['2026-12-10T00:00'], temperature_2m: [-6], freezing_level_height: [1600] },
+    daily: { time: [today], temperature_2m_max: [-2], temperature_2m_min: [-8] },
+    hourly: { time: [`${today}T00:00`], temperature_2m: [-6], freezing_level_height: [1600] },
   };
   afterEach(() => vi.restoreAllMocks());
   const get = async (qs: string) => {

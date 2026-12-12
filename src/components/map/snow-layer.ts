@@ -1,14 +1,18 @@
 import { STATION_MAX_AGE_H, dailySnowCurrent } from '@/lib/conditions';
-import type { SnowStation } from '@/lib/types';
-import { SNOW_DEPTH_COLORS } from './colors';
+import type { SnowMapLayerId, SnowStation } from '@/lib/types';
 
 /**
- * The snow-depth map: SLF IMIS stations drawn as discs coloured by depth class, with their depth and 24 h new snow.
- * Measured points only. Nothing is interpolated between stations: a made-up surface would show snow the data doesn't
- * support. Pure: no MapLibre or React import.
+ * The SLF IMIS stations on the snow map: discs coloured by class, with their measured numbers. On the depth layer
+ * they show depth and 24 h new snow ("52 +23", depth colours); on the last-24-h layer their 24 h new snow ("+23",
+ * new-snow colours); on the other layers they are hidden (a station's 24 h figure would not match a 72 h or forecast
+ * map). The map behind them (the snow map grid, snowmap-image.ts) is an estimate; the discs are measurements.
+ * Pure: no MapLibre or React import.
  */
 
-/** Depth classes (cm, lower bounds), light → dark. Their colours are SNOW_DEPTH_COLORS (same order). */
+/**
+ * Depth classes (cm, lower bounds), light → dark. Their colours are SNOW_DEPTH_COLORS (same order); stations are drawn
+ * in those colours as the raster shows them (snowmap-image.ts STATION_FILL), 0 cm white.
+ */
 export const SNOW_DEPTH_STEPS: readonly { min: number; label: string }[] = [
   { min: 0, label: '0' },
   { min: 1, label: '1' },
@@ -19,17 +23,54 @@ export const SNOW_DEPTH_STEPS: readonly { min: number; label: string }[] = [
   { min: 200, label: '200+' },
 ];
 
+/**
+ * New-snow classes (cm, lower bounds) of the new-snow layers and of the stations on the last-24-h layer. Class 0
+ * (under 1 cm) has no colour on the map (a white disc for a station); classes 1–7 are NEW_SNOW_COLORS[cls − 1] (stations:
+ * as the raster shows them, snowmap-image.ts STATION_FILL).
+ */
+export const NEW_SNOW_STEPS: readonly { min: number; label: string }[] = [
+  { min: 0, label: '0' },
+  { min: 1, label: '1' },
+  { min: 5, label: '5' },
+  { min: 10, label: '10' },
+  { min: 20, label: '20' },
+  { min: 30, label: '30' },
+  { min: 50, label: '50' },
+  { min: 80, label: '80+' },
+];
+
 /** `cls` of a station without a current depth (grey disc, no numbers). */
 export const SNOW_NO_CLASS = -1;
 
 const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+function stepClass(steps: readonly { min: number }[], value: number): number {
+  const cm = Math.max(0, Math.round(value));
+  let cls = 0;
+  for (let i = 0; i < steps.length; i++) if (cm >= steps[i].min) cls = i;
+  return cls;
+}
+
 /** Depth class (index into SNOW_DEPTH_STEPS) of a depth in cm, as the label shows it (rounded, never below 0). */
 export function snowDepthClass(hsCm: number): number {
-  const cm = Math.max(0, Math.round(hsCm));
-  let cls = 0;
-  for (let i = 0; i < SNOW_DEPTH_STEPS.length; i++) if (cm >= SNOW_DEPTH_STEPS[i].min) cls = i;
-  return cls;
+  return stepClass(SNOW_DEPTH_STEPS, hsCm);
+}
+
+/** New-snow class (index into NEW_SNOW_STEPS) of new snow in cm (rounded; settling, below 0, counts as 0). */
+export function newSnowClass(cm: number): number {
+  return stepClass(NEW_SNOW_STEPS, cm);
+}
+
+/**
+ * What the stations show on a snow map layer: `depth` (depth discs, "52 +23"), `new24` (24 h new snow, "+23") or
+ * `off` (hidden: their 24 h figure doesn't match a 72 h or a forecast map).
+ */
+export type SnowStationMode = 'depth' | 'new24' | 'off';
+
+export function snowStationMode(layer: SnowMapLayerId): SnowStationMode {
+  if (layer === 'depth') return 'depth';
+  if (layer === 'past24') return 'new24';
+  return 'off';
 }
 
 /**
@@ -88,33 +129,53 @@ export function snowStationView(s: SnowStation, now: number, dailyCurrent: boole
 }
 
 /**
- * Station discs for the `snow` source. Properties: code, name, cls (depth class, -1 = grey), label (depth, '' when
- * grey), fresh (' +23' from 1 cm of new snow in 24 h, else ''), slope (1 = SNOW_SLOPE: measured on a slope, less
- * representative of the area; drawn as a ring, not a disc), sk (label priority: most new snow, then the deepest,
- * placed first; lower = first).
+ * Station discs for the `snow` source. Properties: code, name, cls (class, -1 = grey), m (0 = depth classes, 1 =
+ * new-snow classes), label, fresh, slope (1 = SNOW_SLOPE: measured on a slope, less representative of the area;
+ * drawn as a ring, not a disc), sk (label priority, lower = placed first).
+ *  mode `depth` (default): cls = depth class; label = depth ('' when grey); fresh = ' +23' from 1 cm of new snow in
+ *    24 h, else ''; most new snow, then the deepest, placed first.
+ *  mode `new24`: cls = new-snow class of the 24 h new snow (-1 = grey: not current or unknown); label = '+23', or '0'
+ *    under 1 cm; fresh = ''; most new snow placed first.
+ *  mode `off`: no features.
  */
 export function snowToGeoJSON(
   stations: readonly SnowStation[] | null | undefined,
-  opts: { now: number; dailyCurrent: boolean },
+  opts: { now: number; dailyCurrent: boolean; mode?: SnowStationMode },
 ): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  const mode = opts.mode ?? 'depth';
   const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+  if (mode === 'off') return { type: 'FeatureCollection', features };
   for (const s of stations ?? []) {
     if (!s || typeof s.code !== 'string' || !fin(s.lat) || !fin(s.lon)) continue;
     const v = snowStationView(s, opts.now, opts.dailyCurrent);
-    const fresh = v.hs != null && v.n24 != null && v.n24 >= 1 ? v.n24 : 0;
-    features.push({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
-      properties: {
-        code: s.code,
-        name: s.label || s.code,
+    const base = {
+      code: s.code,
+      name: s.label || s.code,
+      slope: s.type === 'SNOW_SLOPE' ? 1 : 0,
+    };
+    let properties: Record<string, unknown>;
+    if (mode === 'new24') {
+      const n = v.current && v.n24 != null ? Math.max(0, v.n24) : null;
+      properties = {
+        ...base,
+        cls: n == null ? SNOW_NO_CLASS : newSnowClass(n),
+        m: 1,
+        label: n == null ? '' : n >= 1 ? `+${n}` : '0',
+        fresh: '',
+        sk: n == null ? 0 : -n,
+      };
+    } else {
+      const fresh = v.hs != null && v.n24 != null && v.n24 >= 1 ? v.n24 : 0;
+      properties = {
+        ...base,
         cls: v.cls,
+        m: 0,
         label: v.hs == null ? '' : String(v.hs),
         fresh: fresh ? ` +${fresh}` : '',
-        slope: s.type === 'SNOW_SLOPE' ? 1 : 0,
         sk: v.hs == null ? 0 : -(fresh * 1000 + v.hs),
-      },
-    });
+      };
+    }
+    features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties });
   }
   return { type: 'FeatureCollection', features };
 }
@@ -133,10 +194,47 @@ export function newestMeasurement(stations: readonly SnowStation[] | null | unde
   return best;
 }
 
-/** MapLibre colour expression for a feature's `cls` (grey for SNOW_NO_CLASS). */
-export function snowClassColor(noData: string): unknown[] {
-  const out: unknown[] = ['match', ['get', 'cls']];
-  SNOW_DEPTH_COLORS.forEach((c, i) => out.push(i, c));
+/**
+ * The colours of the station discs. Pass the class colours as the snow map raster shows them (snowmap-image.ts
+ * layerSwatches: each class at the raster's opacity over white), so a disc matches its own class in the legend and on
+ * the raster, never a higher one.
+ */
+export interface StationPalette {
+  /** No current value: a grey disc. */
+  noData: string;
+  /** 0 cm of depth / under 1 cm of new snow: no colour on the raster either. */
+  zero: string;
+  /** Depth class (SNOW_DEPTH_STEPS index) → colour; index 0 is unused (`zero`). */
+  depth: readonly string[];
+  /** New-snow class (NEW_SNOW_STEPS index) → colour; index 0 is unused (`zero`). */
+  newSnow: readonly string[];
+}
+
+function classMatch(steps: number, colors: readonly string[], zero: string, noData: string): unknown[] {
+  const out: unknown[] = ['match', ['get', 'cls'], 0, zero];
+  for (let i = 1; i < steps; i++) out.push(i, colors[i]);
   out.push(noData);
   return out;
+}
+
+/** MapLibre colour expression for a feature's depth `cls`: `zero` at 0 cm, grey for SNOW_NO_CLASS. */
+export function snowClassColor(p: Pick<StationPalette, 'noData' | 'zero' | 'depth'>): unknown[] {
+  return classMatch(SNOW_DEPTH_STEPS.length, p.depth, p.zero, p.noData);
+}
+
+/** MapLibre colour expression for a feature's new-snow `cls`: `zero` under 1 cm, grey for SNOW_NO_CLASS. */
+export function newSnowClassColor(p: Pick<StationPalette, 'noData' | 'zero' | 'newSnow'>): unknown[] {
+  return classMatch(NEW_SNOW_STEPS.length, p.newSnow, p.zero, p.noData);
+}
+
+/** A station's colour in either view: new-snow classes when its `m` is 1, depth classes otherwise. */
+export function stationClassColor(p: StationPalette): unknown[] {
+  return ['case', ['==', ['get', 'm'], 1], newSnowClassColor(p), snowClassColor(p)];
+}
+
+/** One station's colour, as stationClassColor draws it (`m` 1: new-snow classes), for the card and legend swatches. */
+export function stationColor(p: StationPalette, m: 0 | 1, cls: number): string {
+  const n = m === 1 ? NEW_SNOW_STEPS.length : SNOW_DEPTH_STEPS.length;
+  if (!Number.isInteger(cls) || cls < 0 || cls >= n) return p.noData;
+  return cls === 0 ? p.zero : (m === 1 ? p.newSnow : p.depth)[cls];
 }

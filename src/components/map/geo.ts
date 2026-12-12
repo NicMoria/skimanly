@@ -41,14 +41,180 @@ const latFromMercY = (y: number) => (Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))
 
 // ─────────────── GeoJSON builders ───────────────
 
+/** Summits closer than this (m) are one summit for the labels (several tours to one top have nearby end points). */
+export const SUMMIT_LABEL_RADIUS_M = 150;
+/**
+ * Tours with the same name and height are one summit for the labels up to this far apart (m): a little more than
+ * SUMMIT_LABEL_RADIUS_M (end points of routes to one top), never kilometres (the same name on another summit, or a
+ * data slip, would take that summit's label away).
+ */
+export const SUMMIT_NAME_RADIUS_M = 300;
+
+/** Per tour (same order as the input): its summit group (`sg`, the id of the tour carrying the label) and `lb`. */
+export interface SummitGroups {
+  sg: string[];
+  /** 1 = this tour carries its summit's label. */
+  lb: Uint8Array;
+  /** tour id → sg */
+  byId: Map<string, string>;
+}
+
+const groupsOf = new WeakMap<readonly TourIndexEntry[], SummitGroups>();
+
+/**
+ * Groups the tours by summit so each summit is labelled once: tours whose summits lie within SUMMIT_LABEL_RADIUS_M, or
+ * with the same name and height within SUMMIT_NAME_RADIUS_M (chained). A name never joins tours that are far apart.
+ * The label goes to the group's most common name + height, then to the dot shared by the most tours, then to the
+ * higher summit, then to the smallest id (never the input order); members of a chain more than SUMMIT_NAME_RADIUS_M
+ * from that carrier are labelled among themselves, so every dot has its summit's label within that radius. Once per
+ * tours array.
+ */
+export function summitGroups(tours: readonly TourIndexEntry[]): SummitGroups {
+  const hit = groupsOf.get(tours);
+  if (hit) return hit;
+  const n = tours.length;
+  const keys = tours.map((t) => `${(t.n ?? '').trim().toLowerCase()}|${Math.round(t.el)}`);
+  const ok = (i: number) => Number.isFinite(tours[i].lat) && Number.isFinite(tours[i].lon);
+  const dist = (i: number, j: number) => {
+    const a = tours[i];
+    const b = tours[j];
+    return Math.hypot((b.lat - a.lat) * 111320, (b.lon - a.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180));
+  };
+  const R = SUMMIT_LABEL_RADIUS_M;
+  const RN = SUMMIT_NAME_RADIUS_M;
+  const joins = (i: number, j: number) => {
+    if (!ok(i) || !ok(j)) return false;
+    const d = dist(i, j);
+    return d <= R || (d <= RN && keys[i] === keys[j]);
+  };
+
+  /** Union-find over `idx` with `joins` (pairs from `pairs`): the groups, as lists of indices. */
+  const groupsAmong = (idx: number[], pairs: Iterable<[number, number]>): number[][] => {
+    const parent = new Map<number, number>(idx.map((i) => [i, i]));
+    const find = (i: number): number => {
+      let r = i;
+      while (parent.get(r) !== r) r = parent.get(r)!;
+      while (parent.get(i) !== r) {
+        const next = parent.get(i)!;
+        parent.set(i, r);
+        i = next;
+      }
+      return r;
+    };
+    for (const [a, b] of pairs) {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+    }
+    const out = new Map<number, number[]>();
+    for (const i of idx) {
+      const r = find(i);
+      const m = out.get(r);
+      if (m) m.push(i);
+      else out.set(r, [i]);
+    }
+    return [...out.values()];
+  };
+
+  // Every joining pair, from a grid of cells as wide as the larger radius (pairs lie in neighbouring cells).
+  const dLat = RN / 111320;
+  const dLon = dLat / Math.cos((46.8 * Math.PI) / 180);
+  const cells = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    if (!ok(i)) continue;
+    const c = `${Math.floor(tours[i].lat / dLat)}|${Math.floor(tours[i].lon / dLon)}`;
+    const list = cells.get(c);
+    if (list) list.push(i);
+    else cells.set(c, [i]);
+  }
+  const pairs: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    if (!ok(i)) continue;
+    const cy = Math.floor(tours[i].lat / dLat);
+    const cx = Math.floor(tours[i].lon / dLon);
+    for (let y = cy - 1; y <= cy + 1; y++) {
+      for (let x = cx - 1; x <= cx + 1; x++) {
+        for (const j of cells.get(`${y}|${x}`) ?? []) if (j > i && joins(i, j)) pairs.push([i, j]);
+      }
+    }
+  }
+
+  const sg: string[] = new Array(n);
+  const lb = new Uint8Array(n);
+  const byId = new Map<string, string>();
+  const spotOf = (i: number) => `${tours[i].lat},${tours[i].lon}`;
+  /** How many tours in the whole index carry each name + height (a name with tours outside a group is labelled there). */
+  const keyTotal = new Map<string, number>();
+  for (const k of keys) keyTotal.set(k, (keyTotal.get(k) ?? 0) + 1);
+  /**
+   * Labels one group: the carrier is the most common name + height, then the dot most tours share, then a name with no
+   * tours outside this group (one that is labelled elsewhere would otherwise take a second label here, e.g. a tour with
+   * misplaced coordinates sharing a hut's dot), then the higher, then the smallest id. Members more than RN from it (a
+   * chain of near summits can be wider) are grouped again among themselves, so every dot has its label within RN.
+   */
+  const label = (list: number[]) => {
+    const byKey = new Map<string, number>();
+    const bySpot = new Map<string, number>();
+    for (const i of list) {
+      byKey.set(keys[i], (byKey.get(keys[i]) ?? 0) + 1);
+      bySpot.set(spotOf(i), (bySpot.get(spotOf(i)) ?? 0) + 1);
+    }
+    const onlyHere = (i: number) => (keyTotal.get(keys[i]) === byKey.get(keys[i]) ? 1 : 0);
+    const rank = (i: number) => [byKey.get(keys[i])!, bySpot.get(spotOf(i))!, onlyHere(i), Math.round(tours[i].el) || 0];
+    let best = list[0];
+    let rb = rank(best);
+    for (const i of list) {
+      const ri = rank(i);
+      const at = ri.findIndex((v, k) => v !== rb[k]);
+      const better = at >= 0 ? ri[at] > rb[at] : tours[i].id < tours[best].id;
+      if (better) {
+        best = i;
+        rb = ri;
+      }
+    }
+    lb[best] = 1;
+    const far: number[] = [];
+    for (const i of list) {
+      if (i !== best && ok(i) && ok(best) && dist(i, best) > RN) {
+        far.push(i);
+        continue;
+      }
+      sg[i] = tours[best].id;
+      byId.set(tours[i].id, tours[best].id);
+    }
+    if (!far.length) return;
+    const farPairs: [number, number][] = [];
+    for (let a = 0; a < far.length; a++) for (let b = a + 1; b < far.length; b++) if (joins(far[a], far[b])) farPairs.push([far[a], far[b]]);
+    for (const g of groupsAmong(far, farPairs)) label(g);
+  };
+  for (const g of groupsAmong(Array.from({ length: n }, (_, i) => i), pairs)) label(g);
+
+  const out = { sg, lb, byId };
+  groupsOf.set(tours, out);
+  return out;
+}
+
+/**
+ * Tour points. Properties: id, name, el, cls (verdict), d, sg (summit group: the id of the tour labelling the summit)
+ * and lb (1 = carries the summit's label; summitGroups). Every tour keeps its point.
+ */
 export function toursToGeoJSON(tours: TourIndexEntry[], ratings: Record<string, RiskClass>): FC {
+  const groups = summitGroups(tours);
   const features: Pt[] = new Array(tours.length);
   for (let i = 0; i < tours.length; i++) {
     const t = tours[i];
     features[i] = {
       type: 'Feature',
       geometry: { type: 'Point', coordinates: [t.lon, t.lat] },
-      properties: { id: t.id, name: t.n, el: Math.round(t.el), cls: ratings[t.id] ?? 'unknown', d: t.d },
+      properties: {
+        id: t.id,
+        name: t.n,
+        el: Math.round(t.el),
+        cls: ratings[t.id] ?? 'unknown',
+        d: t.d,
+        sg: groups.sg[i],
+        lb: groups.lb[i],
+      },
     };
   }
   return { type: 'FeatureCollection', features };
@@ -226,6 +392,22 @@ export function rampExpression(stops: Stops, progress = 1): ExpressionSpecificat
 export const solidStops = (color: string): Stops => [[0, color]];
 
 // ─────────────── danger overlay ───────────────
+
+/**
+ * Each region's danger level as a number (0 without one), for drawing the higher level last where two regions' outlines
+ * touch (line-sort-key).
+ */
+export function dangerLevelExpression(levels: Record<string, DangerLevel>): ExpressionSpecification | number {
+  const byLevel: Record<number, string[]> = {};
+  for (const [id, lvl] of Object.entries(levels)) {
+    if (!lvl || lvl < 1 || lvl > 5) continue;
+    (byLevel[lvl] ||= []).push(id);
+  }
+  const args: unknown[] = [];
+  for (const lvl of [1, 2, 3, 4, 5]) if (byLevel[lvl]?.length) args.push(byLevel[lvl], lvl);
+  if (!args.length) return 0;
+  return ['match', ['to-string', ['get', 'id']], ...args, 0] as unknown as ExpressionSpecification;
+}
 
 export function dangerColorExpression(levels: Record<string, DangerLevel>): ExpressionSpecification | string {
   const byLevel: Record<number, string[]> = {};

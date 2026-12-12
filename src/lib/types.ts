@@ -408,14 +408,91 @@ export interface GuideRequest {
   forecastDay?: { date: string; coveredByBulletin: boolean; note?: string };
 }
 
+// ─────────────────────────── snow map layers (/api/snowmap) ───────────────────────────
+
+/**
+ * The snow map's layers, one at a time (Map sheet → Snow map, and the chips in the snow legend). Display only: none of
+ * them ever feeds a verdict (rateTour/rateTrack use the SLF bulletin alone).
+ *  depth  — snow depth now: MeteoSwiss' KENDA-CH1 analysis (~1 km) corrected by SLF's flat-field station
+ *           measurements near them in distance and height (the model alone far from them); stations drawn on top
+ *  past24 — new snow on SLF's latest day (17:00–17:00), as SLF calculates it per warning region at two heights,
+ *           spread over the region by terrain height
+ *  past72 — the same over SLF's last three days
+ *  next24 — forecast new snow in the next 24 h (MeteoSwiss ICON-CH2, ~2 km; 1 mm of water ≈ 1 cm of snow)
+ *  next48 — the same for the next 48 h
+ */
+export type SnowMapLayerId = 'depth' | 'past24' | 'past72' | 'next24' | 'next48';
+
+export const SNOW_MAP_LAYERS: readonly SnowMapLayerId[] = ['depth', 'past24', 'past72', 'next24', 'next48'];
+
+/**
+ * Where a snow map layer's numbers come from. Depth: 'slf-imis+meteoswiss-kenda-ch1' = the model corrected by SLF's
+ * stations; 'meteoswiss-kenda-ch1' = the model alone (no usable station reading, see SnowMapGrid.stations).
+ */
+export type SnowMapSource = 'slf-imis+meteoswiss-kenda-ch1' | 'meteoswiss-kenda-ch1' | 'meteoswiss-icon-ch2' | 'slf-bulletin';
+
+/** What SLF gives for one warning region in a past layer: new snow (cm) at its heights, summed over the layer's days. */
+export interface SnowMapRegionValues {
+  name?: string; // "Davos" (best effort, from the bulletin)
+  at: [elevationM: number, cm: number][]; // ascending by elevation, usually two: [[2000, 19], [3000, 43]]
+}
+
+/**
+ * Response of GET /api/snowmap?layer=<SnowMapLayerId> (compact, CDN-cached). One grid in Web Mercator over Switzerland
+ * (src/data/snowgrid/meta.json): `w`×`h` pixels, row 0 = north, column 0 = west, pixel centres on the Mercator grid.
+ * `values` is base64 of w·h bytes: byte v at pixel (col, row) = index row·w + col means v·unitCm centimetres;
+ * 255 = outside Switzerland (nothing drawn); `noValue` (254) = inside Switzerland but no value there (drawn solid grey,
+ * never like "under 1 cm"). Values are rounded to the nearest step and capped at the byte below `noValue` (253):
+ * a capped value means "this or more".
+ */
+export interface SnowMapGrid {
+  layer: SnowMapLayerId;
+  w: number;
+  h: number;
+  /** [west, south, east, north] in degrees: the corners of the Mercator grid (MapLibre image source coordinates). */
+  bbox: [number, number, number, number];
+  values: string; // base64, w·h bytes
+  unitCm: number; // cm per value step: depth 2 (0–506 cm), new snow 1 (0–253 cm)
+  /**
+   * The byte of a pixel inside Switzerland without a value (past layers: SLF has no numbers for its region on these
+   * days; model layers: no model value). 254 from the server; absent in responses from before it existed, where no
+   * byte but 255 is reserved.
+   */
+  noValue?: number;
+  /** The time the numbers are for, ISO: the analysis time for depth (from = to), else the window. */
+  from: string;
+  to: string;
+  /**
+   * Past layers: part of the numbers are SLF's forecast — a window ends after the issue its numbers come from was
+   * published (the 08:00 issue's day runs to 17:00, also once 17:00 has passed), or after now.
+   */
+  partForecast?: boolean;
+  source: SnowMapSource;
+  /**
+   * Depth only: how many SLF stations corrected the model. 0 = the model alone: the stations didn't load, or none has
+   * a flat-field reading within 6 h (the map says "not corrected by stations", true either way). Absent in responses
+   * from before it existed (also the model alone).
+   */
+  stations?: number;
+  run?: string; // model run (ISO) for model layers
+  /** Past layers only: SLF's numbers per warning region ("CH-5123"), for the tap card. */
+  regions?: Record<string, SnowMapRegionValues>;
+  fetchedAt: string; // ISO, when the server built it
+}
+
 // ─────────────────────────── UI contract: map component ───────────────────────────
 
 export interface MapOverlays {
   slope: boolean; // swisstopo slope classes ≥30° (ch.swisstopo.hangneigung-ueber_30)
-  skiRoutes: boolean; // swisstopo ski touring routes (ch.swisstopo-karto.skitouren)
-  wildlife: boolean; // wildlife rest zones (ch.bafu.wrz-wildruhezonen_portal)
-  danger: boolean; // SLF danger-level fill per micro-region (our regions.geojson + bulletin)
-  snow: boolean; // SLF IMIS snow stations with snow depth
+  skiRoutes: boolean; // our route network (public/data/tour-lines.json), tappable
+  // "Wildlife and firing areas": wildlife rest zones (ch.bafu.wrz-wildruhezonen_portal), wildlife reserves
+  // (ch.bafu.wrz-jagdbanngebiete_select), military firing zones (ch.vbs.schiessanzeigen). Replaces the old `wildlife`.
+  restricted: boolean;
+  // "Lifts, huts and stops": winter lifts (ch.swisstopo.bahnen-winter), huts open in winter
+  // (ch.swisstopo.unterkuenfte-winter), public transport stops (ch.bav.haltestellen-oev)
+  access: boolean;
+  danger: boolean; // SLF danger levels per micro-region (our regions.geojson + bulletin): fill, or outlines over the snow map
+  snow: boolean; // the snow map: one SnowMapLayerId layer (LayerPrefs.snowLayer) plus, where they fit, SLF stations
 }
 
 /** Props of the default export of src/components/map/TourMap.tsx (client-only, load via next/dynamic ssr:false). */
@@ -455,6 +532,19 @@ export interface TourMapProps {
   snowStatus?: 'loading' | 'ok' | 'error';
   /** Reload the snow report (optional): the snow legend offers "Try again" when it failed. */
   onRetrySnow?: () => void;
+  /** The snow map's layer while overlays.snow is on (optional, default 'depth'; LayerPrefs.snowLayer). */
+  snowLayer?: SnowMapLayerId;
+  /** Switch the snow map's layer from its legend (optional; without it the legend shows no layer chips). */
+  onSnowLayer?: (layer: SnowMapLayerId) => void;
+  /**
+   * GET /api/snowmap?layer=<snowLayer> (optional): the grid drawn under the danger fill, routes and tours. null while
+   * it loads or after it failed; a grid of another layer is never drawn. Display only, never part of a verdict.
+   */
+  snowMap?: SnowMapGrid | null;
+  /** Where the snow map grid stands (optional), for its legend line ("Loading snow map…", "…didn’t load"). */
+  snowMapStatus?: 'loading' | 'ok' | 'error';
+  /** Reload the snow map grid (optional): the legend offers "Try again" when it failed. */
+  onRetrySnowMap?: () => void;
   userLocation: LatLon | null;
   /** Fly-to request. A new object (or new key) triggers a camera move. */
   focus: { lat: number; lon: number; zoom?: number; key: number } | null;
@@ -464,5 +554,10 @@ export interface TourMapProps {
   /** A tap landed on several route lines at once (shared approaches): let the user pick one. */
   onPickRoutes?: (ids: string[]) => void;
   onMapClick?: () => void; // tap on empty map
+  /**
+   * The app has something a tap on empty map dismisses (search open, a tour open, the sheet full): such a tap goes to
+   * onMapClick and never opens a snow map spot card instead.
+   */
+  mapTapDismisses?: boolean;
   onViewportChange?: (bbox: [number, number, number, number], zoom: number) => void; // [west, south, east, north]
 }

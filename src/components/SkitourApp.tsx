@@ -50,9 +50,9 @@ import type {
   GuideRequest,
   LatLon,
   MapAltRoute,
-  MapOverlays,
   RegionBulletin,
   RiskClass,
+  SnowMapLayerId,
   SnowStation,
   TourDetail,
   TourIndexEntry,
@@ -67,6 +67,8 @@ import DayPicker from './DayPicker';
 import GuideChat from './GuideChat';
 import { useMediaQuery, useMounted, useSafeAreaBottom } from './hooks';
 import LayersSheet from './LayersSheet';
+import { DEFAULT_LAYERS, validateLayers, type LayerPrefs } from './map/layer-prefs';
+import { snowMapStatus, useSnowMap } from './map/snowmap-data';
 import RoutePicker, { type PickerRoute } from './RoutePicker';
 import { FirstRunHint, MapErrorBoundary, MapPlaceholder, Toast, type ToastMsg } from './Overlays';
 import SearchPanel from './SearchPanel';
@@ -90,39 +92,6 @@ const TourMap = dynamic(() => import('@/components/map/TourMap'), {
 });
 
 // ─────────────────────────── constants ───────────────────────────
-
-interface LayerPrefs {
-  /** 2 = saved since the route lines became tappable (an older skiRoutes value was only the old default). */
-  v: 2;
-  overlays: MapOverlays;
-  terrain3d: boolean;
-}
-
-const DEFAULT_LAYERS: LayerPrefs = {
-  v: 2,
-  overlays: { danger: true, slope: false, skiRoutes: true, wildlife: false, snow: false },
-  terrain3d: false,
-};
-
-function validateLayers(v: unknown): LayerPrefs {
-  const o = (v ?? {}) as Partial<LayerPrefs>;
-  // Winter map only: an old saved base map choice (summer / aerial) is ignored.
-  const ov = (o.overlays ?? {}) as Partial<MapOverlays>;
-  const b = (x: unknown, d: boolean) => (typeof x === 'boolean' ? x : d);
-  return {
-    v: 2,
-    overlays: {
-      danger: b(ov.danger, true),
-      slope: b(ov.slope, false),
-      // On by default (tappable route lines). Before v2 every layer change also saved the old default (off), so
-      // only a choice made since then is kept.
-      skiRoutes: o.v === 2 ? b(ov.skiRoutes, true) : true,
-      wildlife: b(ov.wildlife, false),
-      snow: b(ov.snow, false),
-    },
-    terrain3d: b(o.terrain3d, false),
-  };
-}
 
 const CH_BBOX: [number, number, number, number] = [5.9, 45.8, 10.5, 47.85];
 /** The route lines (~650 KB) load once the map is zoomed in this far with the route layer on. */
@@ -216,6 +185,12 @@ export default function SkitourApp() {
   }, [listVisible, snowSheetOpen]);
   const snowState = useSnow(
     !!selectedId || layers.overlays.snow || hasSnowFilter(filters) || listVisible || snowSheetOpen || snowWanted,
+  );
+  // The snow map grid (/api/snowmap): only while the snow map is on, one layer at a time. Display only.
+  const snowMapState = useSnowMap(layers.overlays.snow ? layers.snowLayer : null);
+  const setSnowLayer = useCallback(
+    (snowLayer: SnowMapLayerId) => setLayers((p) => (p.snowLayer === snowLayer ? p : { ...p, snowLayer })),
+    [setLayers],
   );
   const [toast, setToast] = useState<ToastMsg | null>(null);
   const focusKey = useRef(0);
@@ -778,6 +753,7 @@ export default function SkitourApp() {
       reloadRatings();
     }
     snowState.reload();
+    snowMapState.reload();
     weatherState.reload();
     if (indexState.error) indexState.reload();
     if (linesState.error) linesState.reload();
@@ -1191,11 +1167,17 @@ export default function SkitourApp() {
             snowFetchedAt={snowState.data?.fetchedAt ?? null}
             snowStatus={snowState.data ? 'ok' : snowState.error ? 'error' : 'loading'}
             onRetrySnow={snowState.reload}
+            snowLayer={layers.snowLayer}
+            onSnowLayer={setSnowLayer}
+            snowMap={snowMapState.data}
+            snowMapStatus={snowMapStatus(snowMapState)}
+            onRetrySnowMap={snowMapState.reload}
             userLocation={userLocation}
             focus={focus}
             bottomPadding={bottomPadding}
             onSelectTour={onSelectTour}
             onMapClick={onMapClick}
+            mapTapDismisses={searchOpen || !!selectedId || (!desktop && snap === 'full')}
             onViewportChange={onViewportChange}
           />
         </MapErrorBoundary>
@@ -1303,6 +1285,8 @@ export default function SkitourApp() {
         onClose={() => setLayersOpen(false)}
         overlays={layers.overlays}
         onOverlays={(overlays) => setLayers({ ...layers, overlays })}
+        snowLayer={layers.snowLayer}
+        onSnowLayer={setSnowLayer}
       />
       <SnowFilterSheet
         open={snowSheetOpen}

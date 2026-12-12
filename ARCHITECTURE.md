@@ -11,6 +11,8 @@ build time (scripts/build-tours.mjs, run locally, output committed)
   swisstopo slope-class tiles (≥30°) ─┤→ public/data/tours-index.json + tours/{id}.json + regions.geojson
   EAWS/SLF micro-regions ─┤
   GeoAdmin wildlife rest zones ─┘
+build time, rarely (scripts/build-snow-grid.mjs, `npm run build:snowgrid`, output committed)
+  regions.geojson + terrarium z10 tiles + MeteoSwiss ICON-CH1/CH2 cell centres → src/data/snowgrid/* (server-only)
 run time
   /api/bulletin (SLF CAAML JSON → BulletinSummary)
   /api/ratings  (server: rateTour on every tour of src/data/tours-index.full.json → verdict per tour id,
@@ -21,6 +23,10 @@ run time
   /api/weather  (Open-Meteo at summit → WeatherForecast, 7 days from today plus the 3 past days (`past`); only for
                  tour summits from the index and the tops of network sections (src/data/section-summits.json),
                  ~4,400 upstream keys, plus a per-IP limit on upstream calls)
+  /api/snowmap  (?layer=depth|past24|past72|next24|next48 → SnowMapGrid: the snow map raster. MeteoSwiss KENDA-CH1
+                 snow depth corrected by SLF's IMIS flat-field stations (the same getSnowReport as /api/snow) /
+                 ICON-CH2 forecast new snow, or SLF's bulletin new snow per region spread by height.
+                 Display only: never an input to rateTour / rateTrack or any verdict)
   /api/guide    (Claude briefing; OFF unless GUIDE_ENABLED=1 and ANTHROPIC_API_KEY are set)
 ```
 The browser only gets the slim index (`public/data/tours-index.json`, no terrain fingerprint `f`, no crossed
@@ -84,18 +90,156 @@ This is a decision aid, never a guarantee: the UI always shows the disclaimer an
 
 ## Map (MapLibre GL v5)
 Base: swisstopo winter national map `ch.swisstopo.pixelkarte-farbe-winter` (jpeg). Winter only: no summer or aerial map.
-Overlays (png): `ch.swisstopo.hangneigung-ueber_30`, `ch.bafu.wrz-wildruhezonen_portal`.
-Snow depth overlay ("Snow depth" in the Map sheet; `map/snow-layer.ts`, `map/SnowMapPanel.tsx`): the `/api/snow`
-stations only, one disc each coloured by depth class (0, 1–24, 25–49, 50–99, 100–149, 150–199, 200+ cm, light blue →
-violet, `SNOW_DEPTH_COLORS`) and labelled with the depth plus, from 1 cm, the 24 h new snow ("52 +23": the higher of
+The Map sheet (`LayersSheet.tsx`) has two groups of switches: **Avalanche** — Avalanche danger map, Slopes over 30°
+(`ch.swisstopo.hangneigung-ueber_30`), Snow map — and **Getting around** — Ski touring routes, Lifts, huts and stops,
+Wildlife and firing areas. Saved in `LayerPrefs.overlays` (`map/layer-prefs.ts`); `restricted` and `access` are new
+keys, on by default, and the old `wildlife` key (off by default and saved with every change) is ignored, so old prefs
+don't turn the new switches off. Layer order, bottom → top (`style.ts`, a test checks it): base → hillshade →
+restricted areas → snow raster → slope → danger fill / outline / snow-map edge → lifts, huts, stops → snow stations →
+our route network, the open route, tours and labels. The restricted areas sit under the snow raster and the danger
+fill on purpose (below): their colours must never change a danger level or a snow class.
+The Map sheet's hints say what shows only zoomed in: "Lifts and huts open in winter, bus and train stops — shown as you
+zoom in", "Wildlife zones and reserves, military firing — shown as you zoom in".
+- **Danger** (`danger-fill`, `danger-line`, `danger-edge`; `style.ts dangerLayers`): on the plain map the fill fades with
+  zoom (`DANGER_FILL_OPACITY`: 0.36 at z7, 0.3 at z9, a faint 0.045 tint from z12.5 so the map and slope classes stay
+  readable when zoomed in); the region outlines stay at every zoom. While the snow map's raster is drawn there is no
+  fill (it shifted the snow classes 1–3 classes lighter, i.e. less snow): each region gets an outline in its danger
+  colour, 2–3 px, drawn just inside it (`line-offset` half its width, so both colours show on a shared border;
+  `line-sort-key` = level, the higher on top). It goes by the raster, not the switch (`style.ts snowMapVisibility`,
+  applied by `TourMap` with the raster's own visibility; the style starts with the placeholder image, so with the
+  fill): while the snow map loads, or when it failed, the fill stays — before, the switch alone hid it, and a snow map
+  that never loaded left no danger colours. Tests composite the whole stack bottom up — white → a restricted area's
+  tint as geo.admin draws it (binding zones and reserves salmon 251,51,23 and recommended zones amber 251,201,0, both
+  at alpha 0.5; firing areas pink 255,217,217 opaque; × the layer's 0.65) → the class at 0.7 → every area layer
+  above — and check (1) with the raster drawn, no snow class reads lower than its own legend swatch or as the no-value
+  grey, at every danger level, zoom (7–16) and tint; (2) on the plain map and on the snow map before its raster is in,
+  every danger level reads as itself under every tint wherever the fill carries the level (opacity ≥
+  `DANGER_FILL_CARRIES_LEVEL` 0.15, i.e. to ~z11.1); slope and lifts/huts/stops are partial overlays with their own
+  switch and are exempt. A third test shows the old order would fail: the areas on top from z8 read a level 5 as 4
+  and new-snow classes lower.
+- **Wildlife and firing areas** (`restricted`; `map/restricted.ts`): `ch.bafu.wrz-jagdbanngebiete_select`,
+  `ch.bafu.wrz-wildruhezonen_portal` and `ch.vbs.schiessanzeigen` as ONE WMS GetMap per 256 px tile
+  (`wms.geo.admin.ch`, EPSG:3857, `{bbox-epsg-3857}`), from map zoom 11.5 (`RESTRICTED_MIN_ZOOM`; the source from 11),
+  opacity 0.65 (0.25 while the snow raster is drawn: `restrictedOpacity`, set by `TourMap.applySnowVisibility` — the
+  raster is only 0.7 opaque, so at 0.65 a salmon zone showed through and every class read one deeper inside it; a
+  test composites it and checks each class reads as itself), drawn under the snow raster and the danger fill. Their
+  visibility stays with the switch, so the snow card's "Wildlife or firing area here" line still finds them. geo.admin
+  draws them in danger-like colours (salmon,
+  amber, pink): on top of the stack from z8 they made a level 5 read as 4 (amber z9–13, salmon from z11) and new-snow
+  classes read lower or as "no numbers" grey. Under the raster they never change a class; under the fill they can
+  only where it is a faint tint, so they start at z11.5, where the fill is 0.118 (it carries the level up to ~z11.1;
+  beyond, the tours' colours and the bottom panel carry it). Zoomed out they are hidden (the Map sheet says "shown as
+  you zoom in"). Measured when they started at z8 (Dec 2026, 375×812 phone
+  view): WMTS would be 3 requests per tile (24 at z8–11, 36 at z12–13), WMS is 1 (8–12); cold WMS tiles take ~220–340
+  ms median vs WMTS ~70–135 ms but WMTS had ~1.1 s CloudFront misses in 4 of 6 views, so a view completed in 230–370 ms
+  (WMS) vs 105–1130 ms (WMTS); warm both ~35 ms; WMS bytes are smaller. WMS renders polygons identically and seamlessly
+  across tiles, but cuts point symbols at tile edges, so the point layers stay WMTS. A tap on an area (lowest priority:
+  after tours, routes, lines, stations, a card to close, anything to dismiss and the snow-map spot card;
+  `map/map-tap.ts`) reads the alpha of that tile's pixel (same URL, normally from the browser cache, 2.5 s limit). With
+  the snow map on, its spot card takes nearly every tap, so where the areas are drawn the spot tap reads that pixel
+  too (`spotLooksForArea`, abortable; only the latest spot's answer counts) and, on an area, the spot card adds a 44 px
+  line "Wildlife or firing area here · Rules" that opens the area's card in its place. Without the snow map: no
+  area → a plain tap; an area → a "Loading the rules…" card, then the geo.admin identify API (client-side, CORS `*`,
+  6 s timeout, `lang=en`, no geometry), parsed into a small card (`RestrictedCard.tsx`): what it is ("Wildlife rest
+  zone", "(recommended)" for `schutzs_de: empfohlen`, "Wildlife reserve", "Military firing area"), its name without
+  the register number, the rule in plain English from the `bestimmung` code (R10…R900, E10…E900: every code in a
+  census of 1,591 area features in identify answers, Dec 2026, incl. R40 "No entry; crossing on the marked route
+  allowed" and R140 "No winter sports"; a code without English shows FOEN's German `best_de` verbatim, never a vaguer
+  line, and only without that "Rules apply: check them before you go"; "other rules" R900 / E900 → "Special rules, may
+  be no entry: check them before you go" plus the canton's own words from `zusatzinformation` in their language, in
+  quotes — its first sentence, two if the first is under 40 characters, ≤ 200 characters, cut at a word; often
+  "Zutrittsverbot …"), the dates from `schutzzeit` ("20 Dec – 30 Apr", "All year", "… – end of ski season"; free text
+  is left out), for firing areas "Check the published firing dates before you go." and the next
+  listed firing day (`belegungsdatum`, `zeit_von/bis`, `kein_schiessen`; today's counts until its end time, so a
+  finished one never hides the next), and a link (the canton's page / the VBS firing notice, https only; a wildlife
+  area without a canton page links "Details on map.geo.admin.ch": `map.geo.admin.ch/#/map?lang=en&center=E,N&z=8&
+  layers=<its layer>&crosshair=marker` at the tapped point, LV95 from swisstopo's approximate formulas, ~1 m — its full
+  rules are a tap away there). If identify fails or times out: "Restricted area — Check the rules on site.". The card
+  sits with the snow map's cards (legend folds) or alone top left; Escape, a tap elsewhere or switching the layer off
+  closes it.
+- **Lifts, huts and stops** (`access`): WMTS `ch.swisstopo.bahnen-winter` and `ch.swisstopo.unterkuenfte-winter` from
+  map zoom 11, `ch.bav.haltestellen-oev` from zoom 14 (minzoom on the layers, not the switch: +16 tile requests per
+  view at z11–12, +24 at z13–14 with stops).
+- Credits: "Wildlife areas © cantons / FOEN" (the rest zones are the cantons' data, compiled by FOEN), "firing areas ©
+  Swiss Armed Forces", "Stops © FOT" (source attribution, also in the Map sheet footer and the About sheet's sources:
+  "FOEN and cantons via geo.admin.ch").
+- **Summit labels**: tours sharing a summit (summits within 150 m, or the same name and height within 300 m —
+  `SUMMIT_LABEL_RADIUS_M`, `SUMMIT_NAME_RADIUS_M`; `geo.ts summitGroups`, union-find over a grid) get one label:
+  `toursToGeoJSON` sets `sg` (the group's id) and `lb` = 1 on one carrier (the most common name|height, then the dot
+  most tours share, then a name|height with no tours outside the group, then the higher, then the smallest id — never
+  the input order; the third rule keeps the Wildhornhütte's label on its dot, which an Iffighore tour with the hut's
+  coordinates shares — Iffighore is labelled at its own summit). Members of a chain more than 300 m
+  from the carrier are labelled among themselves, so every dot has its label within 300 m. A name never joins summits
+  far apart: before, same name|height merged at any distance and chained with the 150 m rule, so 39 dot locations had
+  no label at all (e.g. near the Gotthard one "Pizzo Centrale" tour ending on Rotstock's dot took Rotstock's and
+  Fortünéi's labels 2.7 km away). Now 1,990 labels, every tour's carrier within 286 m, none bare (a test checks the
+  real index). Every tour keeps its dot. While a tour is open its group's label is hidden (`tourLabelFilter`), as the
+  selected label is drawn separately.
+Snow map ("Snow map" in the Map sheet, hint "Depth, new snow and forecast"; `map/snow-layer.ts`, `map/snowmap-*.ts`,
+`map/SnowLayerChips.tsx`, `map/SnowMapPanel.tsx`): one raster layer at a time from `/api/snowmap` (see "Snow map"
+below) plus, where they fit, the `/api/snow` stations. The layer (Depth · Last 24 h · Last 72 h · Next 24 h · Next
+48 h, 44 px chips) is chosen in the Map sheet or in the legend and saved in `LayerPrefs.snowLayer` (default `depth`,
+validated on load, `map/layer-prefs.ts`). The grid is fetched only while the snow map is on (`map/snowmap-data.ts`:
+per-layer promise cache, 10 min; failures not cached; a grid of another layer is rejected; 55 s timeout, longer than
+the server's 45 s build budget so a cold build is not cut off and retried), coloured per pixel into a canvas → PNG
+data URL (`map/snowmap-image.ts`) and shown through one MapLibre `image` source that the style builds once with a 1×1
+placeholder and `updateImage` swaps (raster opacity `SNOW_GRID_OPACITY` 0.7 at every zoom, linear resampling). It sits
+right above the base map/hillshade and the restricted areas, under the slope overlay, the danger outlines, lifts, huts
+and stops, routes, tours and labels. Depth
+uses `SNOW_DEPTH_COLORS` from 1 cm; new snow (past and forecast) uses its own teal ramp `NEW_SNOW_COLORS` (1–4, 5–9,
+10–19, 20–29, 30–49, 50–79, 80+ cm); under 1 cm and outside the mask are transparent; a pixel inside the mask without
+a value (`noValue`, below) is a solid neutral grey (`NO_VALUE_COLOR` `#7c7c7c`, drawn at 0.7 like the classes;
+far from every class in OKLab, tested), never transparent like "under 1 cm" — a per-pixel hatch stopped reading as
+one from z11 once the ~1.45 km pixels are resampled. The
+legend, the folded pill and the card show each class as the raster draws it: its colour at 0.7 over white
+(`layerSwatches`), so a colour on the map matches its own class, not a lower one (a test checks every class in OKLab;
+on the map's darker greys it reads darker, i.e. more snow, never less; the danger regions are outlines over it, see
+above). Over the snow map the route network gets a wider, more opaque white casing (`netPaint`) from z11
+(`NET_SNOW_CASING_ZOOM`; below it, where the network is a dense mesh, the plain casing, ramping in from 10.5), so the
+blue lines keep at least their plain-map contrast on the blue-violet depth classes. Stations: on Depth as below; on Last 24 h discs in
+the new-snow colours labelled "+N"; hidden on Last 72 h and the forecasts (their 24 h figure doesn't match). The
+legend shows the layer title (past layers "New snow, 24 h / 72 h (cm)", never "last": SLF's day ends at 17:00, up to
+~15 h before now; the chips keep "Last 24 h"), the ramp from 1 cm, a source/time line in Europe/Zurich time ("SLF
+stations + MeteoSwiss model · Sat 12:00" — "Model only — not corrected by stations · …" for a grid with `stations: 0`:
+true whether the stations failed or their readings are just over the blend's 6 h, while the discs still show them up
+to 36 h —, "SLF, per region · Wed 17:00 – Sat 17:00 · partly forecast", "Forecast, MeteoSwiss ICON ·
+Sat 16:00 – Mon 16:00"), a grey row only when the grid has no-value pixels (`snowNoValueText`: "Grey: no SLF numbers for these days" /
+"Grey: no model value"), one caveat line (depth "Estimates. It can be well off, even next to a station; the discs are
+the measurements." — "Estimates. Snow varies a lot over short distances. Model only: it can differ a lot from the
+stations." given a model-only grid —; the other layers "Estimates. Snow varies a lot over short distances.", forecasts
+adding "1 mm of water ≈ 1 cm of snow"; all end "No colour: under 1 cm."), the SLF snow map link and loading / "didn't load" + "Try again" states; folded, it shows the layer's short name
+and the ramp, or on past layers when SLF's window ends ("New snow 24 h · to Sat 17:00"). Folded with "+N" only the
+measured change: past layers keep the time and add an amber warning mark (the notice as its title and for screen
+readers); depth, with no time there, says "+N measured only". The layer chips are a radio
+group (`role="radiogroup"` / `radio`, `aria-checked`, one tab stop, arrow keys move the choice). A tap on the map that
+hits nothing of higher priority (tours, route lines, the open route, stations win) goes, in order (`map/map-tap.ts`):
+to close a station / spot card on screen (only that); to the app's `onMapClick` when it has something to dismiss
+(`mapTapDismisses`: the search, an open tour, the full sheet), so the snow map never takes that tap; else, where the
+grid has a value or a grey no-value, it opens a "Snow at this spot" card ("≈ 35 cm", "Under 1 cm", "253 cm or
+more" at the cap, or "No data here", a ring on the map). The card carries its own caveat (the legend folds meanwhile):
+depth "Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings
+(discs)." (the model alone: "Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from
+them.", from the grid's `stations: 0`; an older response without `stations`: "Model estimate (MeteoSwiss, ~1.5 km): it
+can differ a lot from the stations."), forecasts "Model forecast
+(MeteoSwiss, ~2 km). 1 mm of water ≈ 1 cm of snow."; past layers add the spot's height ("here, ~2400 m": the mean of
+the z10 terrarium pixels in the grid pixel, as the builder computed it, `map/snowmap-probe.ts`), SLF's window ("SLF,
+Fri 17:00 – Sat 17:00 · partly forecast"), SLF's numbers for its region ("SLF for Davos: 56 cm at 1500 m, 78 cm at
+2500 m", region from `regions.geojson` at the pixel centre) and "Estimate from SLF's numbers for the region, spread by
+height."; a grey (no-value) spot says "SLF gives no new-snow numbers here for these days." / "No model value here.". A spot
+whose layer fails to load is dropped (no invisible card). Where the wildlife and firing areas are drawn, the card
+can add "Wildlife or firing area here · Rules" (see above).
+Stations (Depth layer): one disc each coloured by depth class (0, 1–24, 25–49, 50–99, 100–149, 150–199, 200+ cm, light blue →
+violet, `SNOW_DEPTH_COLORS`, 0 cm white) in the class colours as the raster and legend show them (`layerSwatches`,
+`snowmap-image.ts STATION_FILL` / `STATION_RING`, used by the disc and ring expressions, the legend's "Ring" row and
+the station card's swatch; a test checks the style evaluates to exactly those), with the dark outline, and labelled with the depth plus, from 1 cm, the 24 h new snow ("52 +23": the higher of
 `hs24` and the last `hn`, `hn` only while `dailySnowCurrent`). While SLF's daily data is current this is the station
 flags' figure; when it is out of date or didn't load, "+N" is the measured change only (the station flags and the
 tour page still count the last `hn`), the legend says so ("…is out of date" / "…didn't load: +N is the measured change
 only") and the card adds "Measured change only" plus SLF's last daily value with its date ("SLF model, 24 h to 07:00
 Tue 8 Dec: +23 cm"). Slope stations (`SNOW_SLOPE`, less representative) are rings in their class colour, not filled
 discs, with a legend row. Nothing is interpolated
-between stations; there is no keyless snow-depth tile service (none at swisstopo, no API for SLF's maps, no scraping),
-so the legend links SLF's snow maps. A measurement older than `STATION_MAX_AGE_H` (or without a time) is a small grey
+between stations (the raster is a separate model / per-region source, never fitted to them; SLF's own snow maps have
+no licence for reuse and are only linked). A measurement older than `STATION_MAX_AGE_H` (or without a time) is a small grey
 disc without numbers. Colliding labels drop out (most new snow placed first), discs never do; they sit under the route
 lines, the open route and the tours, which also win a tap over a station's invisible 44 px hit disc. A tap opens a
 card (name, elevation, depth, 24 h new snow, "SLF, 25 min ago", "Measured on a slope, less representative" for
@@ -103,7 +247,8 @@ card (name, elevation, depth, 24 h new snow, "SLF, 25 min ago", "Measured on a s
 legend ("SLF stations, 25 min ago", link "SLF snow map") sits top left under the search bar, clear of the map buttons
 and above the sheet; its body scrolls when the space is short. It folds to its title while a station card is open and
 whenever a tour opens (so it doesn't cover the framed route); tapping the title opens it. Attribution: "Avalanche and
-snow data © SLF".
+snow data © SLF" and "Snow model © MeteoSwiss" (link meteoswiss.admin.ch; also in the Map sheet footer with "The
+snow map is an estimate and never changes a verdict." and in the About sheet's sources).
 Route lines: our own vector layer from `public/data/tour-lines.json` (`TourLinesFile`: every index tour plus every
 network section as a ~10 m Douglas–Peucker, Google-encoded polyline), drawn swisstopo-blue from zoom 10 with a
 finger-wide transparent hit layer. It replaces the `ch.swisstopo-karto.skitouren` raster, which could not be tapped.
@@ -237,9 +382,154 @@ Live snow data never changes a verdict. It is shown next to it, in sky and slate
   station or weather flag, or ≥ 40 cm of new snow in the estimate's `hn1`, `hn3` or `hnMax3` (`powderCaution`) — it
   never says powder (likely/maybe become "New snow — ≈N cm in the last days raises avalanche danger today").
 
+## Snow map (`/api/snowmap`, `src/lib/server/snowmap*.ts`, `depth-blend.ts`, `meteoswiss.ts`, `snowgrid.ts`, `src/lib/grib2.ts`)
+**Display only.** No layer is ever an input to `rateTour` / `rateTrack`, `/api/ratings`, the snow filters, the
+per-tour snow estimate or the guide; every view labels it as an estimate, and the disclaimer and SLF links stay.
+- **Response** (`SnowMapGrid`, ≈ 112–120 KB JSON): `w`×`h` bytes, base64, on the fixed grid below; byte v = v·`unitCm`
+  cm (depth 2, new snow 1), values capped at 253 (≤ 506 cm depth; the card says "253 cm or more"); 255 = outside the
+  mask; `noValue` 254 = inside the mask but no value (a region SLF gives no numbers for, a pixel without a height, a
+  model cell missing; drawn solid grey). Responses without `noValue` (older) reserve only 255. `bbox` = the grid's
+  corners (the MapLibre image coordinates); `from`/`to` (depth: the analysis time twice), `run` (model layers),
+  `partForecast` (past layers, below), `source` (depth: `slf-imis+meteoswiss-kenda-ch1` = corrected by the stations,
+  `meteoswiss-kenda-ch1` = the model alone), `stations` (depth: how many stations corrected it; 0 = the model alone:
+  they didn't load or none has a reading within 6 h; absent from older servers), `regions` (past layers: SLF's numbers per region summed over
+  the layer's days, with the region name, for the tap card), `fetchedAt`.
+- **Grid** (`src/data/snowgrid/`, read once per process by `loadSnowGrid()`; format in `snowgrid.ts`): Web Mercator,
+  1450 m pixels (≈ 1 km on the ground at 46.8°N), lon 5.89–10.55, lat 45.78–47.86, 358 × 234 = 83,772 pixels, of which
+  42,170 have their centre in an SLF warning region (the mask; everything else is 255). Per pixel: region index
+  (`region.u8`), mean terrain height (`elev.u16`, ≥ 81 terrarium z10 samples each), nearest ICON-CH1 and ICON-CH2 cell
+  (`icon-ch1.u32`, `icon-ch2.u32`). `meta.json` records each model grid's `uuidOfHGrid` and cell count; a GRIB field on
+  any other grid fails the layer (`GridMismatchError`) instead of drawing numbers in the wrong place. Built offline by
+  `scripts/build-snow-grid.mjs` (`npm run build:snowgrid`; downloads cached in `scripts/.cache/snowgrid/`, gitignored;
+  byte-identical on re-run; writes all five files or none). **Rebuild it** when `public/data/regions.geojson` changes
+  or MeteoSwiss changes a model grid (the layer then fails with "rebuild src/data/snowgrid"). Nearest cell centres are
+  ≤ 0.9 km (ICON-CH1) / ≤ 1.8 km (ICON-CH2) away, the triangles' circumradius. `next.config.js`
+  `outputFileTracingIncludes['/api/snowmap']` bundles the files (they are read with `fs`); another route that
+  imports `loadSnowGrid()` needs its own entry.
+- **depth** — MeteoSwiss KENDA-CH1 hourly analysis, `H_SNOW` (m, GRIB 0/1/11), on the ICON-CH1 grid: the newest
+  analysis hour (≈ 2–3 h late), else up to 2 hours before (`meteoswiss.ts buildModelDepthLayer`). The decoded field
+  is kept per STAC item (75 min, one entry), so a rebuild for the same hour searches again but doesn't re-download.
+  It is then corrected by SLF's IMIS **flat-field** stations (`snowmap-depth.ts`, pure maths in `depth-blend.ts`):
+  `getSnowReport()` (`snow.ts`, same memo as `/api/snow`) loads in parallel with the model and is waited for at most
+  25 s from the build start (`STATION_WAIT_MS`, inside the 45 s budget); only `type === 'SNOW_FLAT'` stations with
+  a position, a height, 0 ≤ HS ≤ 800 cm and a reading at most 6 h old (≤ 1 h in the future) are used (≈ 126). Per
+  pixel (mean height z, model value M in cm):
+  - S = the stations' estimate: weighted linear regression of HS on height over the 10 nearest stations (weights
+    exp(−(d/20 km)²) minus that of the 11th, so a station enters or leaves at weight 0), slope clamped to 0…0.2 cm/m
+    (snow never thinner with height, at most +20 cm per 100 m), evaluated at z held to 200 m above the highest / 600 m
+    below the lowest of those stations — their weighted height range, mean height + max / min of (wᵢ / max w)·(zᵢ −
+    mean), so a station entering at weight 0 doesn't move it either (with the plain highest / lowest, a much higher
+    station entering at weight 0 lifted the cap at once: a 20 cm step at the line where the nearest set changed; a
+    transect test checks < 0.2 cm per 5 m) — plus ½ × (M − the same regression of the model's own values at those
+    stations): half of the model's local detail survives; ≥ 0. No seams where the nearest stations change.
+  - α = A / (A + 0.3), A = Σ over all stations exp(−(d/40 km)² − ((z_station − z)/200 m)²): the stations count near
+    them in distance **and** height.
+  - depth = α·S + (1 − α)·M, encoded round(cm / 2), 0–253; 254/255 and pixels without a height keep the model's byte.
+  So near the stations (≈ 1250–2950 m) it follows the measurements, and it falls back to the model alone in the
+  lowlands and valley floors (no IMIS station below ~1250 m; there the model is right, see Accuracy), on summits well
+  above the stations, and far from any. Whole grid ≈ 0.25 s.
+  **Fallbacks:** stations fail, time out or have no recent flat-field reading → the model alone, `stations: 0`,
+  source `meteoswiss-kenda-ch1`; the legend says "Model only — not corrected by stations" (also true when the
+  readings are just over 6 h old, which the discs still show up to 36 h; "didn't load" would be wrong then), the
+  card "Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them.", the memo keeps it 2 min
+  (`MODEL_ONLY_TTL_MS`) and the CDN 2 min (`SNOWMAP_CACHE_MODEL_ONLY`), and the browser's copy expires after 2 min
+  (`SNOW_MAP_MODEL_ONLY_TTL_MS`; loaded again when the app comes back to the foreground or the layer is picked again,
+  no timer), so the correction comes back soon. (`snow.ts` itself keeps its last good report up to 6 h, so this needs a long SLF outage or
+  a cold instance.) KENDA fails → the layer fails as before (last good layer up to 6 h, then 502): a stations-only
+  map would put ~50 cm of snow on the Plateau (no station there; see M1 below).
+- **next24 / next48** — MeteoSwiss ICON-CH2-EPS control run: (`SNOW_GSP` + `GRAU_GSP`)(t0 + 24/48 h) − (…)(t0), both
+  accumulated from the run start (kg/m² = mm of water ≈ cm of snow), from t0 = the first full hour at or after now.
+  The newest run whose four files (both variables at both steps) all exist, else the run before (up to 3 runs; steps
+  of a run arrive out of order). Encoded round(max(0, mm)), 0–253 cm.
+- **past24 / past72** — SLF's bulletin new snow (`customData.CH.weather[].newSnow`, two heights per region and
+  17:00–17:00 window), from the same fetch and memo as `/api/bulletin` (`loadNewSnowIssue`). A window counts only if
+  it started before its issue was published (the 17:00 issue's third window is a pure forecast); past24 = the latest
+  such window ending ≤ now + 10 h; past72 = it plus the two consecutive windows before it. `partForecast` when any of
+  the layer's windows hasn't ended yet, or ends after the publication of the (oldest) issue that supplied its numbers
+  (`windowsPartForecast`): the 08:00 issue's day to 17:00 is partly a forecast even after 17:00, until the 17:00 issue
+  replaces it. If the current issue lacks them, the previous issue is fetched once (`?activeAt=` its publication time
+  − 1 min, no-store, memo 16 h so it lasts until the next issue; when SLF answers without the previous issue,
+  `PreviousIssueMissingError`, that is remembered 15 min, any other failure — timeout, network, HTTP 5xx, bad JSON —
+  only 2 min, then retried) and merged by period, the newer issue winning. Per pixel and window, SLF's
+  `[(z1, v1), (z2, v2)]` is spread by the pixel's height: above z2 → v2; between → linear; below z1 → v1 lowered along the same gradient to ≥ 0 if v2 > v1, else v1; one height →
+  that value. past72 sums the three windows per pixel; a region missing any window is `noValue` (never a smaller
+  sum), as are regions SLF doesn't rate that day (often the lowlands). Values above SLF's top height are held at its top
+  value, which can understate new snow on high summits.
+- **Upstream**: MeteoSwiss STAC search (POST, one search per variable and step; arrays are not accepted), then the
+  item's GRIB2 asset (pre-signed URL on `*.cscs.ch`, allow-listed), `cache: 'no-store'` (KENDA fields are ≈ 2.3 MB),
+  20 s timeout over the whole body, 8 MB cap; every field's uuid, point count, parameter and reference time are
+  checked. `src/lib/grib2.ts` decodes one GRIB2 message (grid template 3.101, simple packing 5.0 at 0–32 bits, no
+  bitmap) and throws `Grib2UnsupportedError` on any other format (`Grib2Error` on a broken download). Decoded ICON
+  fields are kept 75 min, longer than a run's lifetime as the newest (next24 and next48 share t0). Systematic errors —
+  another grid (`GridMismatchError`), another parameter (`FieldMismatchError`) or an unsupported format — fail the
+  layer at once instead of trying older hours / runs (each would download the same kind of file and fail alike); a
+  missing file, a timeout or a reference-time mismatch try the next. A build has a 45 s budget (`BUILD_BUDGET_MS`;
+  route `maxDuration` 60 s, `runtime` nodejs).
+- **Caching**: one `Memo` per layer (model 15 min, a model-only depth layer 2 min, past 10 min; the last good layer
+  is served for up to 6 h if a rebuild fails — it carries its own from/to, so the legend labels its real time — and
+  after a failed rebuild it is served at once for 5 min before the next try, `retryAfterErrorMs`, so a client doesn't
+  wait out a 45 s build on every request while the upstream is down; a failure with nothing to serve is remembered 2 min, `errorTtlMs`, so
+  every instance doesn't rebuild per request). Success `Cache-Control: public, s-maxage=900,
+  stale-while-revalidate=3600, stale-if-error=21600` (the CDN serves its last good copy up to 6 h when the function
+  fails); failure 502 `{ error }` with `public, s-maxage=60` (the CDN doesn't cache a 502, so the 2 min memo is what
+  limits rebuilds; the detail is only logged); a model-only depth layer (`stations: 0`) `public, s-maxage=120,
+  stale-while-revalidate=60`; a bad or missing `layer` 400 with `no-store`.
+- **Accuracy of depth** (offline, three snapshots: KENDA 11 Dec 18 UTC with HS at 18:00, 12 Dec 11 and 13 UTC
+  with the latest HS; 126–127 IMIS flat-field stations each; numbers are the mean over the three). Each station is
+  predicted from the others at its own height — leave-one-out (LOO), and leaving out every station within 10 km
+  (D10) — then MeteoSwiss' own snow stations (never inputs) check the lowlands. med|e| / RMSE in cm, r, share
+  within ±20 cm; thin = sites under 30 cm (n 17–19, measured median 15 cm): median estimate (LOO); deep = sites
+  ≥ 100 cm (n 36–38): median error (LOO).
+
+  | method | LOO med/RMSE, r, ±20 | D10 med/RMSE, r, ±20 | thin | deep | lowland < 1000 m |
+  |---|---|---|---|---|---|
+  | M0 model alone (KENDA pixel) | 34.9 / 45.2, 0.24, 30 % | same | 89 | −24 | right (RMSE 2–7) |
+  | M1 stations alone (k 8, 20 km, slope 0–0.2) | 17.5 / 32.4, 0.65, 54 % | 18.8 / 31.4, 0.67, 53 % | 32 | −26 | wrong (RMSE 55–62, ~50 cm on the Plateau) |
+  | M2 model + station residuals (20 km) | 20.8 / 33.4, 0.62, 49 % | 22.2 / 34.1, 0.60, 46 % | 36 | −33 | bull's-eyes (RMSE 12) |
+  | M3 M1 blended to the model by distance | 17.2 / 32.3, 0.65, 55 % | 19.3 / 31.8, 0.66, 51 % | 35 | −28 | wrong (RMSE 49–52) |
+  | **H (used)** height-aware blend | **17.7 / 30.9, 0.69, 55 %** | **18.3 / 31.0, 0.68, 53 %** | 30 | −29 | right (RMSE 3.5–7.6) |
+
+  (H re-run with the weighted height range above; before it 17.5 / 31.0, 0.68 and 18.2 / 31.1, 0.68.) H has the lowest
+  RMSE and highest correlation in both CV variants, is within 0.5 cm of the best median error (M3 17.2 LOO; the best
+  in D10), halves the model's error at the stations, and — unlike M1/M3 — keeps the model's (correct) near-zero
+  lowlands: of 16,317 pixels below 800 m, 56 show ≥ 10 cm (model 56, M1 9,903). External, 1000–1600 m (MeteoSwiss
+  SwissMetNet automatic n 20 / manual 07:00 n 43): median error 10.6 / 15.9 cm (model 16.3 / 29.0). At the stations
+  themselves (in-sample: each station's own map pixel) the map is a median 12 cm from the measurement (r 0.85–0.86,
+  67–71 % within ±20 cm; the model alone: 35 cm, r 0.24, 30 %), but with a tail: ~22 of 126 stations are more than
+  30 cm off, 8–9 more than 40 cm and 4–5 more than 50 cm, mostly thin sites shown far too deep (SPN2 7 cm measured,
+  66–70 cm on the map; GOS2 12 → 62–70; BOG2 12 → 48–50): a ~1.45 km pixel and a regression over 10 stations don't
+  reproduce one site. Hence the legend's "It can be well off, even next to a station". Variants tried
+  and not better: other k (6–12), scales (20–40 km), β 0.25, model gradients, log-space residuals, an asymmetric
+  height taper; adding MeteoSwiss' SMN stations as inputs (mixed: better 1000–1600 m RMSE, worse IMIS median and
+  ±20 cm) — not used. **Limits:** tuned on one storm's data (11–12 Dec 2026); no outlier check of a faulty sensor
+  beyond 0–800 cm; on summits more than ~200–400 m above every nearby station, in regions without stations (Jura,
+  parts of Ticino) and on valley floors it is (close to) the model alone, which can be well off (it was ~90 cm where
+  under 30 cm was measured), and next to a station it can still be well off (above). The legend says "Estimates. It
+  can be well off, even next to a station; the discs are the measurements."; the card "Estimate from SLF stations and
+  the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings (discs)." (model only: "Model only
+  (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them."). The station discs drawn on top
+  are the measurements. The evaluation ran offline on downloaded
+  snapshots and is not part of the repo; re-check it with new data before changing `DEPTH_BLEND`.
+- **Accuracy, other layers**: the regridding is exact (map pixel = the nearest KENDA cell's value, median difference
+  0.7 cm). The past layers follow SLF's numbers exactly; spread to the station heights they match the measured 24 h
+  HS change within a median 2 cm.
+- **Sources and credit**: MeteoSwiss open data, CC BY 4.0 ("Source: MeteoSwiss"; fair use, no excessive downloading:
+  the per-layer memo, the decoded-field memos and the CDN cache keep it to a few files per model hour / run, and
+  failures are remembered rather than retried per request); SLF bulletin and IMIS station data, CC BY 4.0 (credit
+  SLF, link slf.ch); terrain heights: AWS Terrain Tiles (Mapzen terrarium). Not used: SLF's / White Risk's snow maps
+  (snow-maps-hs.slf.ch, no licence for reuse) and Open-Meteo.
+
 ## External APIs (all keyless)
 - SLF bulletin: `https://aws.slf.ch/api/bulletin/caaml/{lang}/json` (≈2.4 MB, 130+ bulletins, CAAML v6 JSON; region ids `CH-1243`).
 - SLF IMIS: `https://measurement-api.slf.ch/public/api/imis/stations` (206 stations), `/imis/measurements` (last 24 h, all stations, ≈3.3 MB; fields HS, TA_30MIN_MEAN, VW_30MIN_MEAN, VW_30MIN_MAX, TSS_30MIN_MEAN …) and `/imis/daily-snow?period_in_days=7` (HS and HN_1D per station and day). The old `/station?type=snow` endpoint is gone (404). SLF data is CC BY 4.0: every place that shows it names SLF.
 - Open-Meteo: `https://api.open-meteo.com/v1/forecast` (supports `elevation=` downscaling; `past_days=3`, hourly `precipitation` and `sunshine_duration` for the snow-quality estimate).
 - GeoAdmin search: `https://api3.geo.admin.ch/rest/services/ech/SearchServer`.
+- SLF previous bulletin issue: `https://aws.slf.ch/api/bulletin/caaml/en/json?activeAt=<ISO>` (the issue valid then).
+- MeteoSwiss open data (CC BY 4.0): STAC `POST https://data.geo.admin.ch/api/stac/v1/search` with `collections`
+  `ch.meteoschweiz.ogd-analysis-kenda-ch1` / `ch.meteoschweiz.ogd-forecasting-icon-ch2`, `forecast:variable`,
+  `forecast:perturbed: false`, `forecast:reference_datetime`, `forecast:horizon` ("P1DT03H00M00S"); sort on
+  `properties.datetime`. Each item has one GRIB2 asset (pre-signed GET URL at rgw.cscs.ch). Files are kept 24 h.
+  The grid builder reads the collections' `horizontal_constants_icon-ch{1,2}-eps.grib2` (CLAT/CLON = 0/191/1, 0/191/2).
+- AWS Terrain Tiles: `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png` (3D terrain and
+  hillshade; z10 for the snow grid's heights and the snow map's tap card).
 Note: Next.js' fetch data cache refuses items > 2 MB → fetch big upstream payloads with `cache: 'no-store'` and cache OUR compact response at the CDN with `Cache-Control: public, s-maxage=…, stale-while-revalidate=…`.

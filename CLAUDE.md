@@ -17,6 +17,7 @@ npm test            # vitest (all tests must pass)
 npm run typecheck   # tsc --noEmit
 npm run build       # next build
 npm run build:tours # offline tour pipeline (scripts/build-tours.mjs) — rewrites the committed data
+npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) → src/data/snowgrid/; rerun if regions or a MeteoSwiss grid change
 ```
 
 ## Layout

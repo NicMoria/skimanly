@@ -10,7 +10,9 @@ vi.mock('../../Modal', () => ({
     createElement('div', null, children, footer),
 }));
 
-import LayersSheet from '../../LayersSheet';
+import LayersSheet, { METEOSWISS_URL } from '../../LayersSheet';
+import { stationColor } from '../snow-layer';
+import { STATION_FILL, layerSwatches } from '../snowmap-image';
 import SnowMapPanel, {
   SLF_SNOW_MAP_URL,
   StationCard,
@@ -64,19 +66,20 @@ describe('snow depth legend', () => {
   it('shows the classes, the source with its age and a link to SLF’s snow map', () => {
     const html = panel();
     expect(html).toContain('Snow depth (cm)');
-    for (const label of ['0', '1', '25', '50', '100', '150', '200+']) expect(html).toContain(`>${label}<`);
+    for (const label of ['1', '25', '50', '100', '150', '200+']) expect(html).toContain(`>${label}<`);
+    expect(html).not.toContain('>0<'); // under 1 cm has no colour on the map: no "0" swatch
     expect(html).toContain('No current measurement');
     expect(html).toContain('SLF stations, 25 min ago');
     expect(html).toContain(`href="${SLF_SNOW_MAP_URL}"`);
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('SLF snow map');
-    expect(html).toContain('Measured points only.');
+    expect(html).toContain('Estimates. It can be well off, even next to a station; the discs are the measurements.');
   });
 
   it('says why there is nothing to show', () => {
     expect(snowSourceText([], NOW, null, 'loading')).toBe('Loading SLF stations…');
-    expect(snowSourceText([], NOW, null, 'error')).toBe('Snow data didn’t load.');
+    expect(snowSourceText([], NOW, null, 'error')).toBe('SLF stations didn’t load.');
     expect(snowSourceText([], NOW)).toBe('No SLF station data right now.');
     expect(snowSourceText([st('A', { time: null })], NOW, ago(2))).toBe('SLF stations, updated 2 h ago');
     expect(panel({ stations: [], status: 'error', onRetry: () => undefined })).toContain('Try again');
@@ -108,7 +111,7 @@ describe('snow depth legend', () => {
 
   it('can shrink and scroll above a low sheet: the body scrolls, the header stays', () => {
     const html = panel({ dailyCurrent: false, dailyLastDate: '2026-12-07' });
-    const section = /<section aria-label="Snow depth legend" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    const section = /<section aria-label="Snow map legend" class="([^"]*)"/.exec(html)?.[1] ?? '';
     expect(section.split(' ')).toEqual(expect.arrayContaining(['flex', 'min-h-0', 'flex-col']));
     expect(section.split(' ')).not.toContain('shrink-0');
     const header = /<button[^>]*aria-expanded="true"[^>]*class="([^"]*)"/.exec(html)?.[1] ?? '';
@@ -170,6 +173,9 @@ describe('station card', () => {
     expect(html).toContain('+23 cm');
     expect(html).toContain('SLF, 25 min ago');
     expect(html).not.toContain('Measured on a slope');
+    // the swatch is the disc's colour on the map (52 cm: class 3, as the raster and legend show it)
+    expect(html).toContain(`background:${stationColor(STATION_FILL, 0, 3)}`);
+    expect(stationColor(STATION_FILL, 0, 3)).toBe(layerSwatches('depth')[3]);
   });
 
   it('uses the measured change only when SLF’s daily data is out of date, and shows SLF’s old value with its date', () => {
@@ -235,15 +241,57 @@ describe('Escape with a station card open', () => {
 });
 
 describe('Map layers sheet', () => {
-  const overlays: MapOverlays = { slope: false, skiRoutes: true, wildlife: false, danger: false, snow: true };
-  const html = renderToStaticMarkup(
-    createElement(LayersSheet, { open: true, onClose: () => undefined, overlays, onOverlays: () => undefined }),
-  );
+  const overlays = (snow: boolean): MapOverlays => ({
+    slope: false,
+    skiRoutes: true,
+    restricted: false,
+    access: false,
+    danger: false,
+    snow,
+  });
+  const sheet = (snow: boolean, p: Partial<Parameters<typeof LayersSheet>[0]> = {}) =>
+    renderToStaticMarkup(
+      createElement(LayersSheet, {
+        open: true,
+        onClose: () => undefined,
+        overlays: overlays(snow),
+        onOverlays: () => undefined,
+        ...p,
+      }),
+    );
+  const html = sheet(true);
 
-  it('offers the snow depth map and credits SLF for it', () => {
-    expect(html).toContain('Snow depth');
-    expect(html).toContain('Measured at SLF stations, with new snow in 24 h');
+  it('offers the snow map and credits SLF and MeteoSwiss for it', () => {
+    expect(html).toContain('>Snow map<');
+    expect(html).toContain('Depth, new snow and forecast');
     expect(html).not.toContain('Snow stations');
     expect(html).toContain('Snow data © SLF (CC BY 4.0)');
+    expect(text(html)).toContain('Snow model © MeteoSwiss (CC BY 4.0)');
+    expect(html).toContain(`href="${METEOSWISS_URL}"`);
+    expect(text(html)).toContain('never changes a verdict');
+  });
+
+  it('shows the layer chips under the switch while the snow map is on, the chosen one checked', () => {
+    const on = sheet(true, { snowLayer: 'past72', onSnowLayer: () => undefined });
+    expect(on).toContain('aria-label="Snow map layer"');
+    expect(on).toContain('role="radiogroup"');
+    const chips = [
+      ...on.matchAll(/<button type="button" role="radio" aria-checked="(true|false)"[^>]*>(?:<[^>]+>)*([^<]+)</g),
+    ].map((m) => [m[2], m[1]]);
+    expect(chips).toEqual([
+      ['Depth', 'false'],
+      ['Last 24 h', 'false'],
+      ['Last 72 h', 'true'],
+      ['Next 24 h', 'false'],
+      ['Next 48 h', 'false'],
+    ]);
+    const radios = on.match(/<button type="button" role="radio"[^>]*>/g) ?? [];
+    expect(radios).toHaveLength(5);
+    for (const b of radios) expect(b).toMatch(/\bh-11\b/);
+    // one tab stop: the checked chip (arrow keys move the choice)
+    expect(radios.map((b) => /tabindex="(-?\d)"/.exec(b)?.[1])).toEqual(['-1', '-1', '0', '-1', '-1']);
+    // off, or no way to change it: no chips
+    expect(sheet(false, { snowLayer: 'past72', onSnowLayer: () => undefined })).not.toContain('Snow map layer');
+    expect(sheet(true)).not.toContain('Snow map layer');
   });
 });

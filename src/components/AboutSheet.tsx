@@ -17,15 +17,23 @@ const EAWS = ['#ccff66', '#ffff00', '#ff9900', '#ff0000', '#9102ff'];
 const SOURCES: { name: string; what: string; href: string; licence?: string }[] = [
   {
     name: 'swisstopo',
-    what: 'National maps, slope classes (swissALTI3D), ski touring routes',
+    what: 'National maps, slope classes (swissALTI3D), ski touring routes, lifts and huts open in winter',
     href: 'https://www.swisstopo.admin.ch',
     licence: '© swisstopo',
   },
   {
     name: 'WSL Institute for Snow and Avalanche Research SLF',
-    what: 'Avalanche bulletin; snow depth and new snow at IMIS stations (snow per tour is an estimate)',
+    what:
+      'Avalanche bulletin; snow depth and new snow at IMIS stations (snow per tour is an estimate); new snow per region for the snow map; station depths that correct the snow map’s depth',
     href: 'https://www.slf.ch',
     licence: 'CC BY 4.0',
+  },
+  {
+    name: 'MeteoSwiss',
+    what:
+      'Snow map: modelled snow depth (KENDA-CH1, corrected with SLF stations) and forecast new snow (ICON-CH2), estimates only',
+    href: 'https://www.meteoswiss.admin.ch',
+    licence: 'Source: MeteoSwiss, CC BY 4.0',
   },
   {
     name: 'Open-Meteo',
@@ -40,8 +48,18 @@ const SOURCES: { name: string; what: string; href: string; licence?: string }[] 
     licence: 'CC BY 4.0',
   },
   {
-    name: 'FOEN via geo.admin.ch',
-    what: 'Wildlife rest zones',
+    name: 'FOEN and cantons via geo.admin.ch',
+    what: 'Wildlife rest zones and wildlife reserves',
+    href: 'https://map.geo.admin.ch',
+  },
+  {
+    name: 'Swiss Armed Forces via geo.admin.ch',
+    what: 'Military firing areas and firing notices',
+    href: 'https://map.geo.admin.ch',
+  },
+  {
+    name: 'Federal Office of Transport (FOT) via geo.admin.ch',
+    what: 'Public transport stops',
     href: 'https://map.geo.admin.ch',
   },
   {
