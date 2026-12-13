@@ -61,7 +61,7 @@ export interface LatLon {
 export interface TourIndexEntry {
   id: string; // stable id, "st-<fid>"
   n: string; // name of the summit/goal WITHOUT altitude, e.g. "Wildhorn"
-  r: string; // route description, e.g. "Von der Iffigenalp"
+  r: string; // route description, e.g. "Von der Iffigenalp"; for a section (x: 1) a line generated from the map geometry (scripts/section-text.mjs), e.g. "Branches off the Wildhorn route at 2050 m"
   d: string; // SAC ski difficulty, e.g. "WS+" ("" if unknown)
   lat: number; // summit / goal
   lon: number;
@@ -84,7 +84,7 @@ export interface TourIndexEntry {
    */
   rr?: number[];
   /**
-   * 1 = a network section: a swisstopo ski-route line without a route description (no SAC tour, grade or time).
+   * 1 = a network section: a swisstopo ski-route line without an SAC description, grade or time.
    * Sections are not tours: they live in /data/tour-lines.json, never in the tour list, and open from the map.
    */
   x?: 1;
@@ -136,6 +136,7 @@ export interface TourDetail {
   ri: number[]; // region index into TourIndexFile.regions, -1 outside
   wz: string[]; // names of wildlife rest zones crossed ([] if none)
   stations: string[]; // up to 3 nearest SLF IMIS snow station codes, nearest first
+  joins?: string[]; // sections only: up to 3 st- ids of the described tours this section meets (an end within 20 m of the track, or the SAC summit / start place it reaches), SAC first, nearest first
 }
 
 // ─────────────────────────── live: avalanche bulletin ───────────────────────────
@@ -414,7 +415,8 @@ export interface GuideRequest {
  * The snow map's layers, one at a time (Map sheet → Snow map, and the chips in the snow legend). Display only: none of
  * them ever feeds a verdict (rateTour/rateTrack use the SLF bulletin alone).
  *  depth  — snow depth now: MeteoSwiss' KENDA-CH1 analysis (~1 km) corrected by SLF's flat-field station
- *           measurements near them in distance and height (the model alone far from them); stations drawn on top
+ *           measurements near them in distance and height (the model alone far from them); the spot card names
+ *           the nearest station's measurement (no station discs on the map)
  *  past24 — new snow on SLF's latest day (17:00–17:00), as SLF calculates it per warning region at two heights,
  *           spread over the region by terrain height
  *  past72 — the same over SLF's last three days
@@ -492,7 +494,7 @@ export interface MapOverlays {
   // (ch.swisstopo.unterkuenfte-winter), public transport stops (ch.bav.haltestellen-oev)
   access: boolean;
   danger: boolean; // SLF danger levels per micro-region (our regions.geojson + bulletin): fill, or outlines over the snow map
-  snow: boolean; // the snow map: one SnowMapLayerId layer (LayerPrefs.snowLayer) plus, where they fit, SLF stations
+  snow: boolean; // the snow map: one SnowMapLayerId layer (LayerPrefs.snowLayer); no station discs (the spot card names the nearest one)
 }
 
 /** Props of the default export of src/components/map/TourMap.tsx (client-only, load via next/dynamic ssr:false). */
@@ -520,18 +522,13 @@ export interface TourMapProps {
   overlays: MapOverlays;
   terrain3d: boolean;
   regionLevels: Record<string, DangerLevel>; // SLF region id → max danger level, for the danger overlay
+  /** SLF stations: the snow map spot card's "Nearest station" row on Depth and Last 24 h (never drawn as discs). */
   snowStations: SnowStation[];
   /**
-   * SnowReport.dailyDates of the report behind snowStations (optional). SLF's daily new snow counts in the map's
+   * SnowReport.dailyDates of the report behind snowStations (optional). SLF's daily new snow counts in the spot card's
    * 24 h new snow only while it is current (conditions.ts dailySnowCurrent); without it only the measured change does.
    */
   snowDailyDates?: readonly string[] | null;
-  /** SnowReport.fetchedAt (optional): the snow legend's time line when no station has a measurement time. */
-  snowFetchedAt?: string | null;
-  /** Where the snow report stands (optional), for the snow legend while the overlay is on and there are no stations. */
-  snowStatus?: 'loading' | 'ok' | 'error';
-  /** Reload the snow report (optional): the snow legend offers "Try again" when it failed. */
-  onRetrySnow?: () => void;
   /** The snow map's layer while overlays.snow is on (optional, default 'depth'; LayerPrefs.snowLayer). */
   snowLayer?: SnowMapLayerId;
   /** Switch the snow map's layer from its legend (optional; without it the legend shows no layer chips). */

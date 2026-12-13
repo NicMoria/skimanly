@@ -7,6 +7,7 @@ import type {
   DangerLevel,
   MapAltRoute,
   RiskClass,
+  SnowMapGrid,
   SnowMapLayerId,
   TourDetail,
   TourIndexEntry,
@@ -37,11 +38,12 @@ import {
 } from './geo';
 import { MapUnavailable } from '../Overlays';
 import { DONUT_PREFIX, PIXEL_RATIO, drawDonut } from './images';
+import { afterCameraEvent, runPendingAfterMove } from './camera-queue';
 import { emptyMapTap, spotLooksForArea } from './map-tap';
 import RestrictedCard from './RestrictedCard';
 import { RESTRICTED_MIN_ZOOM, lookupRestricted, tilePixelHit, type RestrictedResult } from './restricted';
 import SnowMapPanel, { popupInFront } from './SnowMapPanel';
-import { dailySnowState, snowStationMode, snowToGeoJSON } from './snow-layer';
+import { dailySnowState, nearestStation } from './snow-layer';
 import { cellCenter, gridCorners, gridImageUrl, gridValueAt, isPastLayer } from './snowmap-image';
 import { cellElevation, loadRegions, regionAt } from './snowmap-probe';
 import type { SnowSpot } from './snowmap-text';
@@ -59,7 +61,6 @@ import {
   netPaint,
   snowMapVisibility,
   restrictedOpacity,
-  snowSelFilter,
   tourLabelFilter,
 } from './style';
 
@@ -86,6 +87,27 @@ type GridImageState = {
   loaded: SnowMapLayerId | null;
 };
 const NO_GRID_IMAGE: GridImageState = { wanted: null, requested: null, loaded: null };
+/** The camera a tour was opened from, restored when it closes (unless the map was moved meanwhile). */
+type SavedCamera = {
+  center: maplibregl.LngLat;
+  zoom: number;
+  bearing: number;
+  pitch: number;
+  padding: maplibregl.PaddingOptions;
+  terrain3d: boolean;
+};
+
+/** One number per grid object: the snow map image's key (a grid's data URL is far too long to build a key from). */
+const gridSerials = new WeakMap<SnowMapGrid, number>();
+let lastGridSerial = 0;
+function gridSerial(grid: SnowMapGrid): number {
+  let n = gridSerials.get(grid);
+  if (n === undefined) {
+    n = ++lastGridSerial;
+    gridSerials.set(grid, n);
+  }
+  return n;
+}
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -171,7 +193,6 @@ export default function TourMap(props: TourMapProps) {
   const regionLevels = useStableRecord<DangerLevel>(props.regionLevels);
   const snowStations = props.snowStations ?? NO_STATIONS;
   const snowLayer: SnowMapLayerId = props.snowLayer ?? 'depth';
-  const stationMode = snowStationMode(snowLayer);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -205,8 +226,18 @@ export default function TourMap(props: TourMapProps) {
   const regionsStateRef = useRef<'idle' | 'loading' | 'done'>('idle');
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const pendingPaddingRef = useRef<(() => void) | null>(null);
-  // Snow station whose card is open (code).
-  const [snowSel, setSnowSel] = useState<string | null>(null);
+  // The latest sheet padding, as a function that applies it (the padding effect's): the camera restored on closing a
+  // tour brings the padding of then, so the padding of now is applied again once it has arrived.
+  const paddingSyncRef = useRef<(() => void) | null>(null);
+  // Closing a tour returns the camera to where it was when the tour opened (from none), unless the map was moved by
+  // hand meanwhile. prevSelRef: the selection last seen with the map up (undefined = none seen yet: a deep-linked tour
+  // selected before the map loaded saves no camera).
+  const savedCameraRef = useRef<SavedCamera | null>(null);
+  const movedWhileOpenRef = useRef(false);
+  const prevSelRef = useRef<string | null | undefined>(undefined);
+  // The fly-to request current when the tour opened (one sent with the opening, e.g. a section from search, is part of
+  // it; a later one is a deliberate move away).
+  const openFocusKeyRef = useRef<number | undefined>(undefined);
   // Spot on the snow map whose card is open (where the finger landed); the card reads the grid there.
   const [spotAt, setSpotAt] = useState<LonLat | null>(null);
   // A wildlife or firing area under the open spot (its tile pixel): the spot card offers its rules. The very spot object,
@@ -219,15 +250,15 @@ export default function TourMap(props: TourMapProps) {
   const [restrictedCard, setRestrictedCard] = useState<Exclude<RestrictedResult, { state: 'none' }> | null>(null);
   // The lookup in flight (a newer tap, closing the card or switching the layer off cancels it).
   const restrictedReqRef = useRef<AbortController | null>(null);
-  // Whether a station or spot card is on screen (set below, once the cards are worked out): a tap elsewhere closes a
-  // card only when one is shown, never an invisible one (e.g. a spot whose layer failed to load).
+  // Whether a spot or restricted-area card is on screen (set below, once the cards are worked out): a tap elsewhere
+  // closes a card only when one is shown, never an invisible one (e.g. a spot whose layer failed to load).
   const cardShownRef = useRef(false);
-  // Snow map visibility, read by handlers registered once: overlay on, stations fit the layer, and which grid image
-  // is wanted / requested / loaded. The raster shows once an image of the current layer is in (a refresh of the same
-  // layer keeps the older image until the new one is in), never another layer's image under this layer's legend. The
-  // danger switch is here too: its fill gives way to outlines only while the raster is drawn. Starts as the style was
-  // built, until the overlays effect sets it (a sourcedata event can come first).
-  const snowVisRef = useRef({ snow: overlays.snow, stations: stationMode !== 'off', danger: overlays.danger });
+  // Snow map visibility, read by handlers registered once: overlay on, and which grid image is wanted / requested /
+  // loaded. The raster shows once an image of the current layer is in (a refresh of the same layer keeps the older
+  // image until the new one is in), never another layer's image under this layer's legend. The danger switch is here
+  // too: its fill gives way to outlines only while the raster is drawn. Starts as the style was built, until the
+  // overlays effect sets it (a sourcedata event can come first).
+  const snowVisRef = useRef({ snow: overlays.snow, danger: overlays.danger });
   const gridImgRef = useRef<GridImageState>({ ...NO_GRID_IMAGE });
 
   // ─────────────── helpers bound to the live map ───────────────
@@ -374,7 +405,8 @@ export default function TourMap(props: TourMapProps) {
       mapRef.current !== map || fitTokenRef.current !== token || !map.getTerrain() || userMovedRef.current;
     if (stale()) return;
     if (map.isMoving()) {
-      map.once('moveend', () => again({}));
+      // never inside 'moveend' itself (camera-queue.ts): it may come from an animation being interrupted
+      map.once('moveend', () => afterCameraEvent(() => again({})));
       return;
     }
     const n = detail.lat.length;
@@ -427,7 +459,7 @@ export default function TourMap(props: TourMapProps) {
       freezeElevation: true,
     });
     // Perspective is non-linear: a follow-up pass or two converges on the frame.
-    map.once('moveend', () => again({ tries: 0, pass: step.pass + 1 }));
+    map.once('moveend', () => afterCameraEvent(() => again({ tries: 0, pass: step.pass + 1 })));
   };
 
   /** Fit the camera to the selected route. Returns true if the camera had to travel. */
@@ -464,10 +496,11 @@ export default function TourMap(props: TourMapProps) {
       Math.abs(map.getPitch() - (three ? PITCH_3D : 0)) > 5;
     const target = { center, zoom, bearing, pitch: three ? PITCH_3D : 0 };
     const ground = three ? trackGroundEl(detail, center.lng, center.lat) : null;
+    // A new token before the flight: a refinement of an earlier fit that this flight interrupts is stale at once.
+    const token = ++fitTokenRef.current;
     moveCamera(map, target, ground, { duration: animate ? (travelled ? 1200 : 700) : 0, fly: animate });
     userMovedRef.current = false;
-    const token = ++fitTokenRef.current;
-    if (three) map.once('moveend', () => refineRoute3d(map, detail, token));
+    if (three) map.once('moveend', () => afterCameraEvent(() => refineRoute3d(map, detail, token)));
     return travelled;
   };
 
@@ -515,7 +548,7 @@ export default function TourMap(props: TourMapProps) {
     try {
       map = new maplibregl.Map({
         container: el,
-        style: buildStyle(p.overlays, { snowLayer: p.snowLayer ?? 'depth' }),
+        style: buildStyle(p.overlays),
         center: CH_CENTER,
         zoom: Math.max(minZoom, initialZoomFor(w, h, TOP_INSET / 2, pb)),
         minZoom,
@@ -583,15 +616,16 @@ export default function TourMap(props: TourMapProps) {
     };
 
     map.on('movestart', (e: { originalEvent?: Event }) => {
-      if (e.originalEvent) userMovedRef.current = true;
+      if (!e.originalEvent) return;
+      userMovedRef.current = true;
+      // moved by hand with a tour open: closing it leaves the camera where the user put it
+      if (propsRef.current.selectedId) movedWhileOpenRef.current = true;
     });
     map.on('moveend', () => {
       emitViewport();
-      const pending = pendingPaddingRef.current;
-      if (pending) {
-        pendingPaddingRef.current = null;
-        pending();
-      }
+      // On a microtask, never here: this 'moveend' may fire from inside a new flight interrupting the last one, and a
+      // camera move started inside it would leave an orphan frame that freezes the map (camera-queue.ts).
+      runPendingAfterMove(map, pendingPaddingRef, () => mapRef.current === map);
     });
     map.on('resize', () => {
       const c = map.getContainer();
@@ -634,29 +668,11 @@ export default function TourMap(props: TourMapProps) {
       return true;
     };
 
-    /** The open route right under the finger: it wins over a snow station. */
+    /** The open route right under the finger: it wins over the snow map. */
     const onOpenRoute = (pt: maplibregl.Point): boolean =>
       !!routeRef.current &&
       !!map.getLayer(L.routeCasing) &&
       map.queryRenderedFeatures(hitBox(pt, coarse ? 6 : 2), { layers: [L.routeCasing] }).length > 0;
-
-    /** The snow station under the finger (its invisible 44 px hit disc), the nearest if several; null if none / off. */
-    const tapStation = (pt: maplibregl.Point): string | null => {
-      if (!map.getLayer(L.snowHit) || map.getLayoutProperty(L.snowHit, 'visibility') === 'none') return null;
-      let best: string | null = null;
-      let bestD = Infinity;
-      for (const f of map.queryRenderedFeatures(pt, { layers: [L.snowHit] })) {
-        const code = f.properties?.code;
-        if (typeof code !== 'string' || f.geometry.type !== 'Point') continue;
-        const q = map.project(f.geometry.coordinates as [number, number]);
-        const d = Math.hypot(q.x - pt.x, q.y - pt.y);
-        if (d < bestD) {
-          bestD = d;
-          best = code;
-        }
-      }
-      return best;
-    };
 
     /** The snow map under the finger: the spot, if the drawn grid has a value (or a grey "no value") there. */
     const tapSpot = (at: maplibregl.LngLat): LonLat | null => {
@@ -735,26 +751,22 @@ export default function TourMap(props: TourMapProps) {
         layers: tapLayers().filter((id) => id !== L.netHit),
       });
       if (!feats.length) {
-        // Tour pins, route lines and the open route win over snow stations, stations over the snow map, and the snow
-        // map over the wildlife and firing areas; a card on screen closes first, and a tap the app uses to dismiss
-        // something (search, open tour, full sheet) goes to onMapClick before the snow map can take it (map-tap.ts).
+        // Tour pins, route lines and the open route win over the snow map, and the snow map over the wildlife and
+        // firing areas; a card on screen closes first, and a tap the app uses to dismiss something (search, open tour,
+        // full sheet) goes to onMapClick before the snow map can take it (map-tap.ts).
         if (tapLines(e.point)) {
-          setSnowSel(null);
           setSpotAt(null);
           closeRestricted();
           return;
         }
         const onRoute = onOpenRoute(e.point);
-        const station = onRoute ? null : tapStation(e.point);
-        const spot = onRoute || station ? null : tapSpot(e.lngLat);
+        const spot = onRoute ? null : tapSpot(e.lngLat);
         const action = emptyMapTap({
-          station: !!station,
           cardShown: cardShownRef.current,
           dismisses: !!propsRef.current.mapTapDismisses,
           spot: !!spot,
           restricted: !onRoute && restrictedOn(),
         });
-        setSnowSel(action === 'station' ? station : null);
         setSpotAt(action === 'spot' ? spot : null);
         spotAreaReqRef.current?.abort();
         spotAreaReqRef.current = null;
@@ -766,7 +778,6 @@ export default function TourMap(props: TourMapProps) {
         if (action === 'mapClick') propsRef.current.onMapClick?.();
         return;
       }
-      setSnowSel(null);
       setSpotAt(null);
       closeRestricted();
       // Nearest feature wins; on a tie prefer selected > summit > other route > cluster.
@@ -797,8 +808,9 @@ export default function TourMap(props: TourMapProps) {
           .then((z) => {
             if (mapRef.current !== map) return;
             fitTokenRef.current++;
-            // A deliberate move away from the route: sheet padding changes must not fly back to it.
+            // A deliberate move away from the route: sheet padding changes must not fly back to it, nor closing it.
             userMovedRef.current = true;
+            if (propsRef.current.selectedId) movedWhileOpenRef.current = true;
             map.easeTo({ center: coords, zoom: Math.min(Math.max(z + 0.3, map.getZoom() + 1), 16), duration: 650 });
           })
           .catch(() => undefined);
@@ -810,8 +822,7 @@ export default function TourMap(props: TourMapProps) {
     if (canHover) {
       let last = false;
       map.on('mousemove', (e: maplibregl.MapMouseEvent) => {
-        const layers = [...tapLayers(), ...(map.getLayer(L.snowCircle) ? [L.snowCircle] : [])];
-        const hit = map.queryRenderedFeatures(hitBox(e.point, 4), { layers }).length > 0;
+        const hit = map.queryRenderedFeatures(hitBox(e.point, 4), { layers: tapLayers() }).length > 0;
         if (hit !== last) {
           map.getCanvas().style.cursor = hit ? 'pointer' : '';
           last = hit;
@@ -844,6 +855,9 @@ export default function TourMap(props: TourMapProps) {
       focusKeyRef.current = null;
       regionsStateRef.current = 'idle';
       pendingPaddingRef.current = null;
+      paddingSyncRef.current = null;
+      savedCameraRef.current = null;
+      prevSelRef.current = undefined;
       gridImgRef.current = { ...NO_GRID_IMAGE };
       restrictedReqRef.current?.abort();
       restrictedReqRef.current = null;
@@ -865,6 +879,51 @@ export default function TourMap(props: TourMapProps) {
     if (!map) return;
     (map.getSource(S.tours) as GeoJSONSource | undefined)?.setData(toursFC);
   }, [loadedMap, toursFC]);
+
+  // ─────────────── camera back when a tour closes ───────────────
+
+  // Declared before the route effect: on opening, the camera is saved before the route is fitted.
+  useEffect(() => {
+    const map = getLive();
+    if (!map) return;
+    const prev = prevSelRef.current;
+    const cur = selectedId ?? null;
+    prevSelRef.current = cur;
+    // the first selection seen with the map up (a deep link, made before it loaded): nothing to go back to
+    if (prev === undefined || prev === cur) return;
+    if (!prev && cur) {
+      // a tour opens from none: remember where the map was (switching between tours keeps this first camera)
+      const c = map.getCenter();
+      savedCameraRef.current = {
+        center: new maplibregl.LngLat(c.lng, c.lat),
+        zoom: map.getZoom(),
+        bearing: map.getBearing(),
+        pitch: map.getPitch(),
+        padding: { ...map.getPadding() },
+        terrain3d: !!propsRef.current.terrain3d,
+      };
+      movedWhileOpenRef.current = false;
+      openFocusKeyRef.current = propsRef.current.focus?.key;
+      return;
+    }
+    if (prev && !cur) {
+      // closed: back to that camera, unless the map was moved by hand meanwhile (or the 3D view switched)
+      const saved = savedCameraRef.current;
+      savedCameraRef.current = null;
+      if (!saved || movedWhileOpenRef.current || saved.terrain3d !== !!propsRef.current.terrain3d) return;
+      // stop a route fit still in flight, without its 3D refinement or its queued re-fit for the sheet (the route is
+      // gone)
+      fitTokenRef.current++;
+      pendingPaddingRef.current = null;
+      map.stop();
+      const { center, zoom, bearing, pitch, padding } = saved;
+      // with the padding of then, so the view is the one left; once there, the sheet's padding of now (a change during
+      // the ease replaces this with its own, the same)
+      pendingPaddingRef.current = () => paddingSyncRef.current?.();
+      map.easeTo({ center, zoom, bearing, pitch, padding, duration: prefersReducedMotion() ? 0 : 300 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedMap, selectedId]);
 
   // ─────────────── selected summit marker + dimming ───────────────
 
@@ -1051,13 +1110,13 @@ export default function TourMap(props: TourMapProps) {
     if (!map) return;
     const state: Record<keyof typeof OVERLAY_LAYERS, boolean> = { slope, skiRoutes, restricted, access, danger, snow };
     (Object.keys(OVERLAY_LAYERS) as (keyof typeof OVERLAY_LAYERS)[]).forEach((k) => {
-      // the snow map's grid and stations have conditions of their own (below); the danger layers depend on it too
+      // the snow map's grid has conditions of its own (below); the danger layers depend on it too
       if (k === 'snow' || k === 'danger') return;
       for (const id of OVERLAY_LAYERS[k]) map.setLayoutProperty(id, 'visibility', state[k] ? 'visible' : 'none');
     });
     // Danger: a fill, or outlines in the danger colour over a drawn snow raster (style.ts dangerLayers): with the rest
     // of the snow map's layers, since it goes by whether the raster is in.
-    snowVisRef.current = { snow, stations: stationMode !== 'off', danger };
+    snowVisRef.current = { snow, danger };
     applySnowVisibility(map);
 
     // Region polygons are only fetched the first time the danger overlay is switched on.
@@ -1079,7 +1138,7 @@ export default function TourMap(props: TourMapProps) {
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedMap, slope, skiRoutes, restricted, access, danger, snow, stationMode]);
+  }, [loadedMap, slope, skiRoutes, restricted, access, danger, snow]);
 
   // The restricted-area card closes (and its lookup stops) when the layer goes off.
   useEffect(() => {
@@ -1098,11 +1157,11 @@ export default function TourMap(props: TourMapProps) {
     map.setLayoutProperty(L.dangerEdge, 'line-sort-key', dangerLevelExpression(regionLevels));
   }, [loadedMap, regionLevels]);
 
-  // ─────────────── snow depth (SLF stations) ───────────────
+  // ─────────────── SLF stations (the spot card's nearest measurement) ───────────────
 
-  // A clock for the snow layer while it is on: ages ("25 min ago"), stations turning too old, SLF's daily data going
-  // out of date. It is set afresh while rendering when the overlay comes on, so the first frame never judges ages by
-  // an old clock, and when the page comes back (background timers sleep).
+  // A clock for the snow map while it is on: the station row's age ("25 min ago"), stations turning too old, SLF's
+  // daily data going out of date. It is set afresh while rendering when the overlay comes on, so the first frame never
+  // judges ages by an old clock, and when the page comes back (background timers sleep).
   const [now, setNow] = useState(() => Date.now());
   const [clockOn, setClockOn] = useState(snow);
   if (clockOn !== snow) {
@@ -1125,44 +1184,9 @@ export default function TourMap(props: TourMapProps) {
     };
   }, [snow]);
 
-  // SLF's daily new snow counts only while current. Missing (didn't load, or not passed) or out of date: "+N" is the
-  // measured change only, and the legend and card say so (SnowMapPanel dailyNotice).
-  const { current: dailyCurrent, lastDate: dailyLastDate } = dailySnowState(props.snowDailyDates, now);
-  const snowFC = useMemo(
-    () => snowToGeoJSON(snowStations, { now, dailyCurrent, mode: stationMode }),
-    [snowStations, now, dailyCurrent, stationMode],
-  );
-  // The clock ticks every minute: hand the map new data only when what it draws changes.
-  const snowSig = useMemo(
-    () =>
-      `${stationMode}:` +
-      snowFC.features
-        .map((f) => `${f.properties?.code}|${f.properties?.cls}|${f.properties?.label}|${f.properties?.fresh}`)
-        .join(';'),
-    [snowFC, stationMode],
-  );
-  useEffect(() => {
-    const map = getLive();
-    if (!map) return;
-    (map.getSource(S.snow) as GeoJSONSource | undefined)?.setData(snowFC);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedMap, snowStations, snowSig]);
-
-  // The station card: closed when the overlay goes off, the layer hides the stations or the station drops out.
-  const selStation = useMemo(
-    () =>
-      snow && stationMode !== 'off' && snowSel ? snowStations.find((s) => s.code === snowSel) ?? null : null,
-    [snow, stationMode, snowSel, snowStations],
-  );
-  useEffect(() => {
-    if (snowSel && !selStation) setSnowSel(null);
-  }, [snowSel, selStation]);
-  useEffect(() => {
-    const map = getLive();
-    if (!map) return;
-    map.setFilter(L.snowSel, snowSelFilter(selStation ? selStation.code : null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedMap, selStation]);
+  // SLF's daily new snow counts only while current. Missing (didn't load, or not passed) or out of date: a station's
+  // 24 h new snow is the measured change only, and the station row says so.
+  const { current: dailyCurrent } = dailySnowState(props.snowDailyDates, now);
 
   // ─────────────── snow map grid (/api/snowmap) ───────────────
 
@@ -1170,7 +1194,7 @@ export default function TourMap(props: TourMapProps) {
   const shownGrid = snow && props.snowMap && props.snowMap.layer === snowLayer ? props.snowMap : null;
   const gridUrl = useMemo(() => (shownGrid ? gridImageUrl(shownGrid) : null), [shownGrid]);
   // With the layer: two layers can draw the same picture (no new snow anywhere), and each must still count as loaded.
-  const gridKey = shownGrid && gridUrl ? `${shownGrid.layer}|${shownGrid.bbox.join(',')}|${gridUrl}` : null;
+  const gridKey = shownGrid && gridUrl ? `${shownGrid.layer}|${gridSerial(shownGrid)}` : null;
   useEffect(() => {
     const map = getLive();
     if (!map) return;
@@ -1250,6 +1274,12 @@ export default function TourMap(props: TourMapProps) {
   useEffect(() => {
     if (spotAt && snow && !shownGrid && props.snowMapStatus === 'error') setSpotAt(null);
   }, [spotAt, snow, shownGrid, props.snowMapStatus]);
+  // On the depth and last-24-h layers the card also names the nearest station's measurement (none on the other
+  // layers, while the stations load or failed, or none is within reach).
+  const spotStation = useMemo(
+    () => (spotOpen ? nearestStation(snowStations, spotOpen.lon, spotOpen.lat, snowLayer, now, dailyCurrent) : null),
+    [spotOpen, snowStations, snowLayer, now, dailyCurrent],
+  );
   // The ring where the finger landed.
   useEffect(() => {
     const map = getLive();
@@ -1262,7 +1292,7 @@ export default function TourMap(props: TourMapProps) {
 
   // Escape closes a card (capture + preventDefault: not the open tour as well). A modal, menu or search in front
   // closes first: they handle their own Escape.
-  const cardOpen = !!selStation || !!spot || !!restrictedCard;
+  const cardOpen = !!spot || !!restrictedCard;
   cardShownRef.current = cardOpen;
   const closeRestrictedCard = () => {
     restrictedReqRef.current?.abort();
@@ -1275,7 +1305,6 @@ export default function TourMap(props: TourMapProps) {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (popupInFront(document)) return;
       e.preventDefault();
-      setSnowSel(null);
       setSpotAt(null);
       closeRestrictedCard();
     };
@@ -1329,6 +1358,8 @@ export default function TourMap(props: TourMapProps) {
     fitTokenRef.current++;
     // Search pick / my location: the next sheet padding change must keep this view, not re-frame the route.
     userMovedRef.current = true;
+    // … nor closing the tour bring the old view back (unless this fly-to came with opening it: a section from search)
+    if (propsRef.current.selectedId && fKey !== openFocusKeyRef.current) movedWhileOpenRef.current = true;
     moveCamera(
       map,
       {
@@ -1393,6 +1424,7 @@ export default function TourMap(props: TourMapProps) {
       const centre = map.unproject([w / 2 + (next.left - next.right) / 2, (h + next.top - pb) / 2]);
       map.jumpTo({ center: centre, padding: next });
     };
+    paddingSyncRef.current = apply;
     if (map.isMoving()) pendingPaddingRef.current = apply;
     else apply();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1425,15 +1457,8 @@ export default function TourMap(props: TourMapProps) {
         <SnowMapPanel
           card={restrictedCardEl}
           onCloseCard={closeRestrictedCard}
-          stations={snowStations}
           now={now}
           dailyCurrent={dailyCurrent}
-          dailyLastDate={dailyLastDate}
-          fetchedAt={props.snowFetchedAt}
-          status={props.snowStatus}
-          onRetry={props.onRetrySnow}
-          selected={selStation}
-          onCloseStation={() => setSnowSel(null)}
           tour={selectedId}
           layer={snowLayer}
           onLayer={props.onSnowLayer}
@@ -1441,6 +1466,7 @@ export default function TourMap(props: TourMapProps) {
           gridStatus={props.snowMapStatus}
           onRetryGrid={props.onRetrySnowMap}
           spot={spot}
+          spotStation={spotStation}
           onCloseSpot={() => setSpotAt(null)}
           onSpotArea={spotArea && spotArea === spotOpen ? openSpotArea : undefined}
         />
@@ -1469,7 +1495,7 @@ const MAP_CSS = `
 .skt-map .maplibregl-ctrl-attrib-button { width: 24px; height: 24px; border-radius: 12px; background-color: transparent; }
 .skt-map .maplibregl-ctrl-bottom-left .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button { left: 0; }
 .skt-map .maplibregl-ctrl-bottom-left .maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 2px 8px 2px 26px; }
-/* Snow legend + station card: top left, under the phone search bar (top 10 + 48 px), clear of the map buttons on the
+/* Snow legend + spot card: top left, under the phone search bar (top 10 + 48 px), clear of the map buttons on the
    right (12 + 48 px) and above the bottom sheet (--skt-snow-pb). Wide screens have no search bar over the map. */
 .skt-snow {
   position: absolute; z-index: 10; pointer-events: none;

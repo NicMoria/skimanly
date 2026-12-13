@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowUp, ChevronDown, Heart, Snowflake } from 'lucide-react';
+import { ArrowUp, ChevronDown, ExternalLink, Heart, Snowflake } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import {
   DIFFICULTY_BUCKETS,
@@ -12,6 +12,7 @@ import {
 } from '@/lib/format';
 import type { FreshStep, SnowStep, TourSnow } from '@/lib/routes';
 import type { DangerLevel, DangerSubdivision, RiskClass, TourIndexEntry } from '@/lib/types';
+import { SLF_BULLETIN_URL } from './BulletinSection';
 import type { SnowDataStatus } from './SnowFilterSheet';
 import {
   Chip,
@@ -127,12 +128,12 @@ export default function TourListPanel({
   indexState,
   onRetryIndex,
   onSelect,
-  onAbout,
   snowStatus,
   newSnowStale,
   rowSnow,
   onRetrySnow,
   onOpenSnow,
+  dayAhead = false,
 }: {
   situation: Situation | null;
   bulletinState: 'loading' | 'ok' | 'error';
@@ -150,7 +151,6 @@ export default function TourListPanel({
   indexState: 'loading' | 'ok' | 'error';
   onRetryIndex: () => void;
   onSelect: (t: TourIndexEntry) => void;
-  onAbout: () => void;
   /** Live SLF snow data behind the snow filters and the row estimates. */
   snowStatus: SnowDataStatus;
   /** With `noNewSnow`: SLF's daily new snow loaded but is out of date (rather than missing). */
@@ -160,9 +160,14 @@ export default function TourListPanel({
   onRetrySnow: () => void;
   /** Open the snow filter sheet. */
   onOpenSnow: () => void;
+  /**
+   * A later day is picked that the SLF bulletin doesn't cover yet: no verdicts, so "Favourable only" is paused (shown
+   * off-looking and not tappable; the user's setting is kept and SkitourApp doesn't apply it).
+   */
+  dayAhead?: boolean;
 }) {
   const [limit, setLimit] = useState(PAGE);
-  const aboutHintId = useId();
+  const bulletinHintId = useId();
   const unknownLabel = bulletinState === 'ok' ? 'No verdict' : riskLabel('unknown');
   const sig = `${items.length}:${items[0]?.entry.id ?? ''}:${JSON.stringify(filters)}`;
   useEffect(() => setLimit(PAGE), [sig]);
@@ -195,7 +200,13 @@ export default function TourListPanel({
           </div>
         ) : situation ? (
           <>
-            <button type="button" onClick={onAbout} className="flex w-full items-center gap-3 text-left" aria-describedby={aboutHintId}>
+            <a
+              href={SLF_BULLETIN_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex w-full items-center gap-3 text-left"
+              aria-describedby={bulletinHintId}
+            >
               <DangerBadge level={situation.level} sub={situation.sub} size="lg" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[17px] font-semibold leading-tight tracking-[-0.01em] text-slate-900">
@@ -206,9 +217,10 @@ export default function TourListPanel({
                   {fmtRelativeDayTime(situation.validTo)}
                 </span>
               </span>
-            </button>
-            <span id={aboutHintId} hidden>
-              Opens how the verdicts are made
+              <ExternalLink size={16} className="shrink-0 text-slate-400" aria-hidden />
+            </a>
+            <span id={bulletinHintId} hidden>
+              Opens the SLF bulletin
             </span>
           </>
         ) : (
@@ -227,8 +239,14 @@ export default function TourListPanel({
       {/* Filters */}
       {/* pt-1/pb-2 leave room for the chips' 44 px hit areas inside the scroll box */}
       <div className="no-scrollbar flex gap-2 overflow-x-auto px-5 pb-2 pt-1" role="group" aria-label="Filter tours">
-        <Chip active={filters.favourable} onClick={() => onFilters({ ...filters, favourable: !filters.favourable })}>
-          <span className="h-2 w-2 rounded-full bg-risk-green" aria-hidden />
+        {/* No verdicts for a later day without a bulletin: paused (faded, not tappable, not pressed: the filter is not
+            in effect), the setting kept for when verdicts are back. */}
+        <Chip
+          active={filters.favourable && !dayAhead}
+          paused={dayAhead}
+          onClick={() => onFilters({ ...filters, favourable: !filters.favourable })}
+        >
+          <span className={cx('h-2 w-2 rounded-full', dayAhead ? 'bg-slate-400' : 'bg-risk-green')} aria-hidden />
           Favourable only
         </Chip>
         {/* Opens the snow sheet: styled like a Chip, but a dialog opener rather than a toggle. */}
@@ -339,7 +357,7 @@ export default function TourListPanel({
                     type="button"
                     onClick={() => onSelect(entry)}
                     className="flex min-h-[64px] w-full items-center gap-3 px-5 py-2 text-left transition-colors hover:bg-slate-900/[0.03] active:bg-slate-900/[0.06]"
-                    aria-label={`${entry.n}, ${entry.el} m. ${cls === 'unknown' ? unknownLabel : riskLabel(cls)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.${snow ? ` ${rowSnowText(snow).aria}` : ''}`}
+                    aria-label={`${entry.n}, ${entry.el} m.${entry.r ? ` ${entry.r}.` : ''}${regionNames[entry.rg] ? ` Region ${regionNames[entry.rg]}.` : ''} ${cls === 'unknown' ? unknownLabel : riskLabel(cls)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.${snow ? ` ${rowSnowText(snow).aria}` : ''}`}
                   >
                     <RiskMark cls={cls} size={28} title={cls === 'unknown' ? unknownLabel : undefined} />
                     <span className="min-w-0 flex-1">
@@ -357,7 +375,8 @@ export default function TourListPanel({
                             {rowSnowText(snow).text}
                           </span>
                         ) : null}
-                        {regionNames[entry.rg] || entry.r || ' '}
+                        {/* the route says which way up (and where it starts); routes to one summit share its region */}
+                        {entry.r || regionNames[entry.rg] || ' '}
                       </span>
                     </span>
                     <span className="flex shrink-0 flex-col items-end gap-0.5 tabular">
@@ -392,6 +411,17 @@ export default function TourListPanel({
               Snow from the nearest SLF stations, an estimate.
             </p>
           ) : null}
+          <p className="px-5 pt-4 text-[12px] leading-snug text-slate-500">
+            A decision aid, not a guarantee.{' '}
+            <a
+              href={SLF_BULLETIN_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center gap-1 font-medium text-sky-700"
+            >
+              Check the SLF bulletin <ExternalLink size={12} aria-hidden />
+            </a>
+          </p>
         </>
       )}
     </div>

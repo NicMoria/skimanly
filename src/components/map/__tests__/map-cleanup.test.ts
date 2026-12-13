@@ -17,7 +17,7 @@ import {
 import { DEFAULT_LAYERS } from '../layer-prefs';
 import { emptyMapTap } from '../map-tap';
 import { RESTRICTED_MIN_ZOOM } from '../restricted';
-import { NO_VALUE_SWATCH, SNOW_GRID_OPACITY, layerColors, layerSwatches } from '../snowmap-image';
+import { SNOW_GRID_OPACITY, layerColors, layerSwatches, noValueSwatch } from '../snowmap-image';
 import {
   ACCESS_MIN_ZOOM,
   DANGER_FILL_OPACITY,
@@ -153,11 +153,11 @@ const readsAsLevel = (seen: number[], zoom: number) => {
   return best;
 };
 
-/** The snow class a colour reads as, or -1 when it is nearer the "no numbers" grey than any class. */
+/** The snow class a colour reads as, or -1 when it is nearer the layer's "no numbers" grey than any class. */
 const readsAsClass = (seen: number[], layer: SnowMapLayerId) => {
   const k = readsAs(seen, layer);
   const nearest = dist(oklab(seen), oklab(rgb(layerSwatches(layer)[k])));
-  return dist(oklab(seen), oklab(rgb(NO_VALUE_SWATCH))) < nearest ? -1 : k;
+  return dist(oklab(seen), oklab(rgb(noValueSwatch(layer)))) < nearest ? -1 : k;
 };
 
 const ZOOMS = [7, 8, 9, 10, 11, 11.5, 12, 12.5, 14, 16];
@@ -188,15 +188,15 @@ describe('danger regions over the snow map', () => {
 
   it('keeps the danger fill while the snow map is on but its raster is not drawn (loading or failed; regression)', () => {
     // before: the switch alone hid the fill, so a snow map that never loaded left no danger colours on the map
-    const vis = (gridShown: boolean) => snowMapVisibility({ snow: true, stations: true, danger: true, gridShown });
+    const vis = (gridShown: boolean) => snowMapVisibility({ snow: true, danger: true, gridShown });
     expect(vis(false)).toMatchObject({ [L.snowGrid]: false, [L.dangerFill]: true, [L.dangerLine]: true, [L.dangerEdge]: false });
     expect(vis(true)).toMatchObject({ [L.snowGrid]: true, [L.dangerFill]: false, [L.dangerLine]: true, [L.dangerEdge]: true });
     // the switch off: the fill, whatever image is still loaded
-    expect(snowMapVisibility({ snow: false, stations: true, danger: true, gridShown: true })).toMatchObject({
+    expect(snowMapVisibility({ snow: false, danger: true, gridShown: true })).toMatchObject({
       [L.snowGrid]: false,
+      [L.snowProbe]: false,
       [L.dangerFill]: true,
       [L.dangerEdge]: false,
-      [L.snowCircle]: false,
     });
     // the style starts that way: no image yet, so the fill shows until TourMap swaps the image in
     const ls = layersOf(withSnow);
@@ -204,13 +204,14 @@ describe('danger regions over the snow map', () => {
     expect(shown(byId(L.snowGrid))).toBe(false);
     expect(shown(byId(L.dangerFill))).toBe(true);
     expect(shown(byId(L.dangerEdge))).toBe(false);
-    expect(shown(byId(L.snowCircle))).toBe(true);
+    expect(shown(byId(L.snowProbe))).toBe(true);
     // and a plain map with the danger switch off shows none of them
-    expect(snowMapVisibility({ snow: true, stations: false, danger: false, gridShown: false })).toMatchObject({
+    expect(snowMapVisibility({ snow: true, danger: false, gridShown: false })).toEqual({
+      [L.snowGrid]: false,
+      [L.snowProbe]: true,
       [L.dangerFill]: false,
       [L.dangerLine]: false,
       [L.dangerEdge]: false,
-      [L.snowCircle]: false,
     });
   });
   it('colours each outline by its region’s level and draws the higher level last', () => {
@@ -369,7 +370,7 @@ describe('map layers for ski touring', () => {
       L.lifts,
       L.huts,
       L.stops,
-      L.snowCircle,
+      L.snowProbe,
       L.netLine,
       L.routeLine,
       L.tourPoint,
@@ -413,12 +414,11 @@ describe('map layers for ski touring', () => {
 
   it('a tap on empty map looks for a wildlife or firing area last', () => {
     const tap = (o: Partial<Parameters<typeof emptyMapTap>[0]>) =>
-      emptyMapTap({ station: false, cardShown: false, dismisses: false, spot: false, ...o });
+      emptyMapTap({ cardShown: false, dismisses: false, spot: false, ...o });
     expect(tap({ restricted: true })).toBe('restricted');
     expect(tap({ restricted: false })).toBe('mapClick');
-    // the snow map card, a station, a card to close and anything to dismiss all come first
+    // the snow map card, a card to close and anything to dismiss all come first
     expect(tap({ restricted: true, spot: true })).toBe('spot');
-    expect(tap({ restricted: true, station: true })).toBe('station');
     expect(tap({ restricted: true, cardShown: true })).toBe('closeCard');
     expect(tap({ restricted: true, dismisses: true })).toBe('mapClick');
   });

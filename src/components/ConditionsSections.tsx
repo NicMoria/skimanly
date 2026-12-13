@@ -99,12 +99,18 @@ export function WeatherSection({
   dayOption,
   flags,
   elevation,
+  where = 'At the summit',
 }: {
   state: AsyncState<WeatherForecast>;
   day: DayWeather | null;
   dayOption: DayOption;
   flags: ConditionFlag[];
   elevation: number;
+  /**
+   * Where the forecast is for, before its height: "At the summit" (tours), "At the upper end of this section" (the end
+   * the forecast point is at, which need not be the section's highest point).
+   */
+  where?: string;
 }) {
   const title = `Weather ${dayOption.offset === 0 ? 'today' : dayOption.offset === 1 ? 'tomorrow' : `on ${dayOption.long}`}`;
   let body: React.ReactNode;
@@ -134,7 +140,9 @@ export function WeatherSection({
           </span>
           <div className="min-w-0 flex-1">
             <div className="text-[17px] font-semibold text-slate-900">{weatherLabel(day.weatherCode)}</div>
-            <div className="text-[13px] text-slate-500">At the summit, {fmtM(elevation)}</div>
+            <div className="text-[13px] text-slate-500">
+              {where}, {fmtM(elevation)}
+            </div>
           </div>
           <div className="tabular text-right text-[22px] font-semibold tracking-[-0.02em] text-slate-900">
             {fmtTemp(day.tMin)}

@@ -1,11 +1,28 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SnowMapGrid, SnowMapLayerId, SnowStation } from '@/lib/types';
 import { NEW_SNOW_COLORS, SNOW_DEPTH_COLORS } from '../colors';
-import { stationColor } from '../snow-layer';
-import { NO_VALUE_COLOR, NO_VALUE_SWATCH, STATION_FILL, STATION_RING, layerSwatches, overWhite } from '../snowmap-image';
-import SnowMapPanel, { SnowSpotCard, legendClasses, type SnowMapPanelProps } from '../SnowMapPanel';
+import { nearestStation, type NearestStation } from '../snow-layer';
+import {
+  NEW_SNOW_NO_VALUE_ALPHA,
+  NEW_SNOW_NO_VALUE_COLOR,
+  NO_VALUE_COLOR,
+  SNOW_GRID_OPACITY,
+  cmColor,
+  cmSwatch,
+  layerColors,
+  layerSwatches,
+  noValueSwatch,
+  overWhite,
+} from '../snowmap-image';
+import SnowMapPanel, {
+  LEGEND_OPEN_QUERY,
+  SnowSpotCard,
+  legendClasses,
+  stationRowText,
+  type SnowMapPanelProps,
+} from '../SnowMapPanel';
 import {
   SNOW_LAYER_TEXT,
   fmtDayTime,
@@ -65,12 +82,8 @@ const panel = (p: Partial<SnowMapPanelProps> = {}) => {
   const layer = p.layer ?? 'depth';
   return renderToStaticMarkup(
     createElement(SnowMapPanel, {
-      stations: [st('A')],
       now: NOW,
       dailyCurrent: true,
-      dailyLastDate: '2026-12-12',
-      selected: null,
-      onCloseStation: () => undefined,
       layer,
       grid: GRIDS[layer],
       gridStatus: 'ok',
@@ -93,7 +106,7 @@ describe('times in Europe/Zurich', () => {
   it('writes each source’s time line', () => {
     expect(snowGridTimeText(GRIDS.depth)).toBe('SLF stations + MeteoSwiss model · Sat 11:00');
     // depth without the stations' correction: the model alone, and said so (true whether they didn't load on the
-    // server or their readings were too old: never "didn't load" next to discs that did)
+    // server or their readings were too old: never "didn't load" while the spot card names a station that did)
     const modelOnly = { ...GRIDS.depth, source: 'meteoswiss-kenda-ch1' as const, stations: 0 };
     expect(snowGridTimeText(modelOnly)).toBe('Model only — not corrected by stations · Sat 11:00');
     expect(snowGridTimeText(modelOnly)).not.toMatch(/didn’t load|didn't load/);
@@ -152,14 +165,15 @@ describe('snow map legend per layer', () => {
     for (const r of ['1–4 cm', '80 cm or more']) expect(html).toContain(r);
   });
 
-  it('depth: stations + model time line, the stations’ "52 +23", the caveat', () => {
+  it('depth: stations + model time line and the caveat; no station rows, ring or "measured" footer', () => {
     const t = text(panel({ layer: 'depth' }));
     expect(t).toContain('SLF stations + MeteoSwiss model · Sat 11:00');
-    expect(t).toContain('52 +23 : station depth, new snow in 24 h');
-    expect(t).toContain('Ring: on a slope, less representative');
     expect(t).toContain(
-      'Estimates. It can be well off, even next to a station; the discs are the measurements. No colour: under 1 cm.',
+      'Estimates: can be well off, even next to a station. Tap the map for the nearest measurement. No colour: under 1 cm.',
     );
+    for (const gone of ['52 +23', 'Ring', 'on a slope', 'No current measurement', 'SLF stations, 25 min ago', 'discs']) {
+      expect(t, gone).not.toContain(gone);
+    }
     // the model alone (no station correction): the time line says so
     const modelOnly = { ...GRIDS.depth, source: 'meteoswiss-kenda-ch1' as const, stations: 0 };
     const mo = text(panel({ layer: 'depth', grid: modelOnly }));
@@ -167,22 +181,16 @@ describe('snow map legend per layer', () => {
     // … and the legend's caveat is the model-alone one (the panel passes the grid it shows)
     expect(mo).toContain('Model only: it can differ a lot from the stations.');
     expect(mo).not.toContain('even next to a station');
-    // the legend's ring is a class colour as the map draws a ring (pre-blended, like the raster), never the raw ramp
-    const html = panel({ layer: 'depth' });
-    expect(html).toContain(`inset 0 0 0 2px ${stationColor(STATION_RING, 0, 3)}`);
-    expect(stationColor(STATION_RING, 0, 3)).toBe(layerSwatches('depth')[3]);
-    expect(html).not.toContain(`inset 0 0 0 2px ${SNOW_DEPTH_COLORS[3]}`);
-    expect(panel({ layer: 'past24' })).toContain(`inset 0 0 0 2px ${layerSwatches('past24')[4]}`);
-    expect(t).toContain('SLF stations, 25 min ago');
+    // the footer is the SLF link alone
+    expect(t).toMatch(/SLF snow map\s*$/);
   });
 
-  it('last 24 h: SLF per region, partly forecast, stations as "+23"', () => {
+  it('last 24 h: SLF per region, partly forecast; no station rows', () => {
     const t = text(panel({ layer: 'past24' }));
     expect(t).toContain('SLF, per region · Fri 17:00 – Sat 17:00 · partly forecast');
-    expect(t).toContain('+23 : station new snow in 24 h');
-    expect(t).not.toContain('52 +23');
-    expect(t).toContain('SLF stations, 25 min ago');
-    expect(t).toContain('Estimates. Snow varies a lot over short distances. No colour: under 1 cm.');
+    expect(t).not.toContain('+23');
+    expect(t).not.toContain('SLF stations, ');
+    expect(t).toContain('Estimates. Snow varies a lot over short distances. Tap the map for the nearest measurement. No colour: under 1 cm.');
     expect(t).not.toContain(snowNoValueText('past24')); // no pixel without SLF numbers in this grid
   });
 
@@ -191,9 +199,16 @@ describe('snow map legend per layer', () => {
     const html = panel({ layer: 'past72', grid: holes });
     expect(text(html)).toContain(snowNoValueText('past72'));
     expect(snowNoValueText('past72')).toMatch(/no SLF numbers for these days/);
-    // the swatch is the solid grey as the map shows it (no hatch: it didn't survive the raster's resampling)
-    expect(NO_VALUE_SWATCH).toBe(overWhite(NO_VALUE_COLOR));
-    expect(html).toContain(`background:${NO_VALUE_SWATCH}`);
+    // the swatch is the solid grey as the map shows it (no hatch: it didn't survive the raster's resampling): on
+    // new-snow layers the lighter, partly transparent grey, on depth the darker one
+    expect(noValueSwatch('past72')).toBe(overWhite(NEW_SNOW_NO_VALUE_COLOR, (SNOW_GRID_OPACITY * NEW_SNOW_NO_VALUE_ALPHA) / 255));
+    expect(noValueSwatch('depth')).toBe(overWhite(NO_VALUE_COLOR));
+    expect(noValueSwatch('past72')).not.toBe(noValueSwatch('depth'));
+    expect(html).toContain(`background:${noValueSwatch('past72')}`);
+    const depthHoles = { ...GRIDS.depth, values: makeGrid('depth', [20, 254, ...new Array(10).fill(20)]).values, noValue: 254 };
+    const dh = panel({ layer: 'depth', grid: depthHoles });
+    expect(text(dh)).toContain(snowNoValueText('depth'));
+    expect(dh).toContain(`background:${noValueSwatch('depth')}`);
     expect(html).not.toContain('repeating-linear-gradient');
     const model = { ...GRIDS.next24, values: holes.values, noValue: 254 };
     expect(text(panel({ layer: 'next24', grid: model }))).toContain(snowNoValueText('next24'));
@@ -204,12 +219,12 @@ describe('snow map legend per layer', () => {
     // an older response without noValue: 254 is a value, no grey row
     const old = panel({ layer: 'past72', grid: { ...holes, noValue: undefined } });
     expect(text(old)).not.toContain(snowNoValueText('past72'));
-    expect(old).not.toContain(`background:${NO_VALUE_SWATCH}`);
+    expect(old).not.toContain(`background:${noValueSwatch('past72')}`);
   });
 
   it('last 72 h and forecasts: no station lines', () => {
     for (const layer of ['past72', 'next24', 'next48'] as const) {
-      const t = text(panel({ layer, dailyCurrent: false, dailyLastDate: null }));
+      const t = text(panel({ layer, dailyCurrent: false }));
       expect(t, layer).not.toContain('station');
       expect(t, layer).not.toContain('SLF stations');
       expect(t, layer).not.toContain('+N is the measured change only'); // nothing on the map uses +N
@@ -217,19 +232,24 @@ describe('snow map legend per layer', () => {
     }
   });
 
-  it('depth caveat: it can be well off even next to a station (the discs are the measurements); the model alone can differ a lot', () => {
+  it('depth caveat: it can be well off even next to a station (a tap names the nearest one); the model alone can differ a lot', () => {
     // never "away from stations": the estimate at a station's own pixel can be ~60 cm off (7 cm measured, ~66 mapped)
-    const generic = 'Estimates. It can be well off, even next to a station; the discs are the measurements. No colour: under 1 cm.';
+    const generic = 'Estimates: can be well off, even next to a station. Tap the map for the nearest measurement. No colour: under 1 cm.';
     expect(generic).not.toMatch(/away from stations/i);
     expect(snowLayerCaveat('depth')).toBe(generic);
     expect(snowLayerCaveat('depth', GRIDS.depth)).toBe(generic);
-    const modelOnly = 'Estimates. Snow varies a lot over short distances. Model only: it can differ a lot from the stations. No colour: under 1 cm.';
+    const modelOnly =
+      'Estimates. Snow varies a lot over short distances. Model only: it can differ a lot from the stations. Tap the map for the nearest measurement. No colour: under 1 cm.';
     expect(snowLayerCaveat('depth', { ...GRIDS.depth, source: 'meteoswiss-kenda-ch1' })).toBe(modelOnly);
     // an unknown source is read as the model alone (the cautious reading)
     expect(snowLayerCaveat('depth', { ...GRIDS.depth, source: 'something-new' as never })).toBe(modelOnly);
     // a grid of another layer does not change the depth caveat
     expect(snowLayerCaveat('depth', GRIDS.past24)).toBe(generic);
-    expect(snowLayerCaveat('past24', GRIDS.depth)).toBe('Estimates. Snow varies a lot over short distances. No colour: under 1 cm.');
+    expect(snowLayerCaveat('past24', GRIDS.depth)).toBe(
+      'Estimates. Snow varies a lot over short distances. Tap the map for the nearest measurement. No colour: under 1 cm.',
+    );
+    // no station row on 72 h and the forecasts: nothing to tap for
+    for (const l of ['past72', 'next24', 'next48'] as const) expect(snowLayerCaveat(l), l).not.toContain('nearest measurement');
   });
 
   it('forecasts say how water becomes snow', () => {
@@ -254,18 +274,10 @@ describe('snow map legend per layer', () => {
     expect(text(html)).toContain('Snow map didn’t load.');
     expect(html).toContain('aria-label="Try again: snow map"');
     expect(panel({ layer: 'next24', grid: null, gridStatus: 'error' })).not.toContain('Try again');
-    // the station retry is labelled apart
-    const both = panel({
-      layer: 'depth',
-      grid: null,
-      gridStatus: 'error',
-      onRetryGrid: () => undefined,
-      stations: [],
-      status: 'error',
-      onRetry: () => undefined,
-    });
-    expect(both).toContain('aria-label="Try again: snow map"');
-    expect(both).toContain('aria-label="Try again: stations"');
+    // one retry only: the stations have none here (their failure only drops the spot card's station row)
+    const depth = panel({ layer: 'depth', grid: null, gridStatus: 'error', onRetryGrid: () => undefined });
+    expect((depth.match(/Try again/g) ?? []).length).toBe(2); // its label and its text
+    expect(depth).not.toContain('Try again: stations');
   });
 
   it('offers the layer chips when it can switch, the current one checked (a radio group)', () => {
@@ -310,16 +322,13 @@ describe('snow map legend per layer', () => {
     // the ramp (as it looks on the map) on the other layers
     expect(panel({ layer: 'next24', tour: 'st-1' })).toContain(`background:${layerSwatches('next24')[1]}`);
     expect(panel({ layer: 'past24', tour: 'st-1', grid: null })).toContain(`background:${layerSwatches('past24')[1]}`);
-    // stale station days on a past layer: the time stays, the notice is a warning mark (its words for screen readers)
-    const stale = panel({ layer: 'past24', tour: 'st-1', dailyCurrent: false, dailyLastDate: null });
-    expect(text(stale)).toContain('New snow 24 h to Sat 17:00');
-    expect(stale).not.toContain('>+N measured only<');
-    expect(stale).toMatch(/<span class="inline-flex shrink-0 items-center text-amber-700" title="[^"]+">/);
-    expect(stale).toMatch(/<span class="sr-only">[^<]+<\/span>/);
-    // depth has no time there: the notice in words, as before
-    const staleDepth = panel({ layer: 'depth', tour: 'st-1', dailyCurrent: false, dailyLastDate: null });
-    expect(staleDepth).toContain('>+N measured only<');
-    expect(staleDepth).not.toContain(`background:${layerSwatches('depth')[1]}`);
+    // SLF's daily data out of date: the pill stays calm (no "+N measured only", no warning mark)
+    for (const layer of ['depth', 'past24'] as const) {
+      const stale = panel({ layer, tour: 'st-1', dailyCurrent: false });
+      expect(stale, layer).not.toContain('measured only');
+      expect(stale, layer).not.toContain('text-amber-700');
+    }
+    expect(text(panel({ layer: 'past24', tour: 'st-1', dailyCurrent: false }))).toContain('New snow 24 h to Sat 17:00');
   });
 
   it('keeps every control at least 44 px tall on every layer', () => {
@@ -330,9 +339,6 @@ describe('snow map legend per layer', () => {
         grid: null,
         gridStatus: 'error',
         onRetryGrid: () => undefined,
-        stations: [],
-        status: 'error',
-        onRetry: () => undefined,
       });
       const controls = html.match(/<(button|a)\b[^>]*>/g) ?? [];
       expect(controls.length, layer).toBeGreaterThanOrEqual(8); // header, 5 chips, Try again, link
@@ -349,9 +355,26 @@ describe('snow map spot card', () => {
     expect(snowSpotValue(spot({ cm: 253, capped: true }))).toBe('253 cm or more'); // at the cap: never a bare number
     expect(snowSpotValue(spot({ layer: 'depth', cm: 506, capped: true }))).toBe('506 cm or more');
     expect(snowSpotValue(spot({ cm: 0 }))).toBe('Under 1 cm');
+    expect(snowSpotValue(spot({ cm: 0.49 }))).toBe('Under 1 cm');
+    expect(snowSpotValue(spot({ cm: -2 }))).toBe('Under 1 cm'); // settling
     expect(snowSpotValue(spot({ state: 'none', cm: null }))).toBe('No data here');
     expect(snowSpotValue(spot({ cm: null }))).toBe('No data here');
     expect(snowSpotValue(spot({ state: 'loading' }))).toBe('Loading…');
+  });
+
+  it('a blended 0.5–0.99 cm is drawn in the first class: the number, the swatch and the image pixel agree', () => {
+    for (const layer of ['depth', 'past24', 'next24'] as const) {
+      for (const cm of [0.5, 0.656, 0.99]) {
+        // what the image paints for it (gridRgba: Math.round → gridClass → layerColors) and the card's swatch
+        expect(cmColor(layer, cm), `${layer} ${cm}`).toBe(layerColors(layer)[1]);
+        expect(cmSwatch(layer, cm), `${layer} ${cm}`).toBe(layerSwatches(layer)[1]);
+        expect(snowSpotValue(spot({ layer, cm })), `${layer} ${cm}`).toBe('≈ 1 cm');
+      }
+      // under 0.5 cm: no colour, no swatch, "Under 1 cm"
+      expect(cmColor(layer, 0.49)).toBeNull();
+      expect(cmSwatch(layer, 0.49)).toBeNull();
+      expect(snowSpotValue(spot({ layer, cm: 0.49 }))).toBe('Under 1 cm');
+    }
   });
 
   it('past layers: SLF’s window, the spot’s height, SLF’s numbers for the region and what the value is', () => {
@@ -393,7 +416,7 @@ describe('snow map spot card', () => {
     // depth corrected by SLF's stations; the model alone when they didn't load
     expect(snowSpotLines(spot({ layer: 'depth', cm: 60, source: 'slf-imis+meteoswiss-kenda-ch1', stations: 126 }))).toEqual([
       'Snow depth',
-      'Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings (discs).',
+      'Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from what a station measures.',
     ]);
     expect(snowSpotLines(spot({ layer: 'depth', cm: 60, source: 'meteoswiss-kenda-ch1', stations: 0 }))).toEqual([
       'Snow depth',
@@ -454,5 +477,103 @@ describe('snow map spot card', () => {
     expect(panel({ layer: 'past24', spot: spot(), onSpotArea: () => undefined })).toContain('Wildlife or firing area here');
     expect(panel({ layer: 'past24', spot: spot() })).not.toContain('Wildlife or firing area here');
     expect(opened).toBe(0);
+  });
+});
+
+describe('the spot card’s nearest station row', () => {
+  const spot = (s: Partial<SnowSpot> = {}): SnowSpot => ({ layer: 'depth', state: 'ok', cm: 140, ...s });
+  const WFJ = st('WFJ2', { label: 'Weissfluhjoch', elevation: 2540, hs: 152.4, hs24: 3, hn: [0, 23] });
+  const near = (layer: SnowMapLayerId, dailyCurrent = true): NearestStation =>
+    nearestStation([WFJ], 8, 46.5 - 3.1 / 111.195, layer, NOW, dailyCurrent)!;
+  const card = (s: SnowSpot, station: NearestStation | null, dailyCurrent = true) =>
+    renderToStaticMarkup(createElement(SnowSpotCard, { spot: s, onClose: () => undefined, station, now: NOW, dailyCurrent }));
+
+  it('depth: "Nearest station · 152 cm", then its name, height, distance and age', () => {
+    expect(stationRowText(near('depth'), 'depth', NOW, true)).toEqual([
+      'Nearest station · 152 cm',
+      'Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago',
+    ]);
+    const html = card(spot(), near('depth'));
+    const t = text(html);
+    expect(t).toContain('Nearest station · 152 cm');
+    expect(t).toContain('Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago');
+    // under a hairline, after the estimate's lines
+    expect(html).toMatch(/<div class="border-t border-slate-900\/10[^"]*"><p class="[^"]*text-\[13px\] font-semibold[^"]*text-slate-900[^"]*">Nearest station · 152 cm<\/p><p class="[^"]*text-\[12px\][^"]*text-slate-500[^"]*">Weissfluhjoch/);
+    expect(t.indexOf('It can differ a lot')).toBeLessThan(t.indexOf('Nearest station'));
+    // the code when there is no name; never a negative depth
+    const coded = { ...near('depth'), station: { ...WFJ, label: '' }, value: -2 };
+    expect(stationRowText(coded, 'depth', NOW, true)).toEqual(['Nearest station · 0 cm', 'WFJ2, 2540 m · 3.1 km away · 25 min ago']);
+  });
+
+  it('last 24 h: "Nearest station · +23 cm in 24 h", "measured change only" while SLF’s daily value is out of date', () => {
+    expect(stationRowText(near('past24'), 'past24', NOW, true)).toEqual([
+      'Nearest station · +23 cm in 24 h',
+      'Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago',
+    ]);
+    const stale = near('past24', false);
+    expect(stale.value).toBe(3);
+    expect(stationRowText(stale, 'past24', NOW, false)).toEqual([
+      'Nearest station · +3 cm in 24 h',
+      'Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago · measured change only',
+    ]);
+    const t = text(card(spot({ layer: 'past24', cm: 20 }), stale, false));
+    expect(t).toContain('Nearest station · +3 cm in 24 h');
+    expect(t).toContain('25 min ago · measured change only');
+  });
+
+  it('no row on 72 h and the forecasts, while the stations load or failed, or none is in reach', () => {
+    for (const layer of ['past72', 'next24', 'next48'] as const) {
+      expect(nearestStation([WFJ], 8, 46.5, layer, NOW, true), layer).toBeNull();
+      expect(stationRowText(near('depth'), layer, NOW, true), layer).toBeNull();
+      expect(text(card(spot({ layer, cm: 12 }), near('depth'))), layer).not.toContain('Nearest station');
+    }
+    expect(nearestStation(null, 8, 46.5, 'depth', NOW, true)).toBeNull(); // loading or failed: no stations
+    expect(nearestStation([WFJ], 8, 47, 'depth', NOW, true)).toBeNull(); // 55 km away
+    expect(card(spot(), null)).not.toContain('Nearest station');
+    expect(card(spot(), null)).not.toContain('border-t');
+  });
+
+  it('the panel passes the station on to the spot card', () => {
+    const html = panel({ layer: 'depth', spot: spot(), spotStation: near('depth') });
+    expect(text(html)).toContain('Nearest station · 152 cm');
+    expect(text(panel({ layer: 'depth', spot: spot() }))).not.toContain('Nearest station');
+  });
+});
+
+describe('the legend starts folded on a phone, open on a wide screen', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const stubWide = (wide: boolean) => {
+    const queries: string[] = [];
+    vi.stubGlobal('window', {
+      matchMedia: (q: string) => {
+        queries.push(q);
+        return { matches: wide, media: q };
+      },
+    });
+    return queries;
+  };
+
+  it('folded to its pill when the wide-screen query does not match (a phone)', () => {
+    const queries = stubWide(false);
+    const html = panel({ layer: 'depth' });
+    expect(queries).toContain(LEGEND_OPEN_QUERY);
+    expect(LEGEND_OPEN_QUERY).toBe('(min-width: 768px)');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('>Snow depth<');
+    expect(html).not.toContain(SNOW_LAYER_TEXT.depth.title);
+  });
+
+  it('open when it matches (a wide screen)', () => {
+    stubWide(true);
+    const html = panel({ layer: 'depth' });
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain(SNOW_LAYER_TEXT.depth.title);
+  });
+
+  it('a tour open folds it either way', () => {
+    stubWide(true);
+    expect(panel({ layer: 'depth', tour: 'st-1' })).toContain('aria-expanded="false"');
   });
 });

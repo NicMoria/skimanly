@@ -324,7 +324,6 @@ function list(p: {
       indexState: 'ok',
       onRetryIndex: noop,
       onSelect: noop,
-      onAbout: noop,
       snowStatus: p.snowStatus ?? 'ok',
       newSnowStale: p.newSnowStale ?? false,
       rowSnow: p.rowSnow,

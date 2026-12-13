@@ -11,7 +11,14 @@ import { rateCut, suggestTurn, type TurnSuggestion } from '@/lib/trim';
 import type { SlopeClass, TourDetail, TourRisk } from '@/lib/types';
 import { REGION, mkBulletin } from '@/lib/__tests__/helpers';
 import { climbTrack } from '@/lib/__tests__/suggest-fixtures';
-import { SUGGESTION_CAVEAT, VerdictCard, offeredSuggestion, type DetailCut } from '../TourDetailPanel';
+import {
+  SUGGESTION_CAVEAT,
+  VerdictCard,
+  dayNoteText,
+  noBulletinDayLabel,
+  offeredSuggestion,
+  type DetailCut,
+} from '../TourDetailPanel';
 import RouteEditor, { quickPick } from '../RouteEditor';
 
 const B3 = mkBulletin({ level: 3 });
@@ -146,6 +153,66 @@ describe('verdict card: turn around before the top', () => {
     expect(t).toContain('Done');
     expect(text(card({ editing: true, section: true }))).not.toContain('Before the red part');
     expect(text(card({ editing: true, suggestion: null }))).not.toContain('Before the red part');
+  });
+});
+
+describe('a day the SLF bulletin doesn’t cover yet (B3)', () => {
+  it('no verdict, no turnaround: "No verdict yet" / "No SLF bulletin for Fri 18 Dec yet."', () => {
+    const html = card({ noBulletinDay: 'Fri 18 Dec', dayCovered: false });
+    const t = text(html);
+    expect(t).toContain('No verdict yet');
+    expect(t).toContain('No SLF bulletin for Fri 18 Dec yet.');
+    // when it will show, here (the open tour leaves the list's day note out: said once, not twice)
+    expect(t).toContain('No SLF bulletin for Fri 18 Dec yet. Verdicts show once it’s out, usually at 17:00 the day before.');
+    expect(t.split('No SLF bulletin').length).toBe(2);
+    expect(t).not.toContain('Turn around before the top');
+    expect(t).not.toContain(ROW);
+  });
+
+  it('never carries today’s verdict over, whatever the card is given', () => {
+    // a red full rating and a suggestion handed in by mistake: still grey, no level, no reasons, no colours
+    const html = card({ noBulletinDay: 'tomorrow', dayCovered: true });
+    const t = text(html);
+    expect(t).toContain('No SLF bulletin for tomorrow yet.');
+    for (const word of ['Not today', 'Be careful', 'Favourable', 'danger', ROW]) expect(t).not.toContain(word);
+    expect(html).not.toContain('Considerable');
+    expect(html).toContain('background:#94a3b81f');
+    expect(html).not.toMatch(/#e11d48|#f59e0b|#16a34a/);
+  });
+
+  it('with your own turnaround: no rating, no editor', () => {
+    const rating = rateCut(detail, { b: detail.d[suggestion.turn] }, REGIONS, B3)!;
+    const cut: DetailCut = { range: rating.range, rating, pending: false };
+    const t = text(card({ cut, noBulletinDay: 'Fri 18 Dec' }));
+    expect(t).toContain('No verdict yet');
+    expect(t).toContain('Full tour to the top: No verdict');
+    expect(t).not.toContain('Edit your route');
+    expect(t).not.toContain('Favourable');
+    const editing = text(card({ cut, noBulletinDay: 'Fri 18 Dec', editing: true }));
+    expect(editing).not.toContain('Drag the handle');
+    expect(editing).not.toContain('Done');
+    expect(editing).not.toContain('Before the red part');
+  });
+
+  it('a covered day is unchanged (e.g. Tomorrow after the 17:00 bulletin)', () => {
+    const t = text(card({ noBulletinDay: null }));
+    expect(t).toContain('Not today');
+    expect(t).toContain('Turn around before the top');
+    expect(t).toContain(ROW);
+  });
+
+  it('the note names the day', () => {
+    const d = (offset: number, long: string) => ({ offset, long });
+    expect(dayNoteText(d(0, 'Sat 12 Dec'))).toBe(
+      'No SLF bulletin for today yet. Verdicts show once it’s out, usually at 17:00 the day before.',
+    );
+    expect(dayNoteText(d(1, 'Sun 13 Dec'))).toBe(
+      'No SLF bulletin for tomorrow yet. Verdicts show once it’s out, usually at 17:00 the day before.',
+    );
+    expect(dayNoteText(d(6, 'Fri 18 Dec'))).toBe(
+      'No SLF bulletin for Fri 18 Dec yet. Verdicts show once it’s out, usually at 17:00 the day before.',
+    );
+    expect(noBulletinDayLabel(d(6, 'Fri 18 Dec'))).toBe('Fri 18 Dec');
   });
 });
 

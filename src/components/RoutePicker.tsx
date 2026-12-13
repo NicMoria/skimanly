@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type { RiskClass, TourIndexEntry } from '@/lib/types';
 import { fmtM } from '@/lib/format';
 import Modal from './Modal';
-import { RiskMark, riskLabel } from './ui';
+import { RiskMark, cx, riskLabel } from './ui';
 
 export interface PickerRoute {
   entry: TourIndexEntry;
@@ -44,11 +44,24 @@ export default function RoutePicker({
                   <RiskMark cls={cls} size={28} title={riskLabel(cls)} />
                 )}
                 <span className="min-w-0 flex-1">
+                  {/* A section's name is not a summit: no height after it (its top is below the named peak). */}
                   <span className="block truncate text-[15px] font-medium text-slate-900">
-                    {entry.n} <span className="font-normal text-slate-500">{fmtM(entry.el)}</span>
+                    {entry.n}
+                    {section ? null : (
+                      <>
+                        {' '}
+                        <span className="font-normal text-slate-500">{fmtM(entry.el)}</span>
+                      </>
+                    )}
                   </span>
-                  <span className="block truncate text-[13px] leading-snug text-slate-500">
-                    {section ? 'Route section, no SAC description' : entry.r || 'SAC route'}
+                  <span
+                    className={cx(
+                      'block text-[13px] leading-snug text-slate-500',
+                      // the generated line says where the section runs: let it wrap once rather than cut it short
+                      section ? 'line-clamp-2' : 'truncate',
+                    )}
+                  >
+                    {section ? entry.r || 'Route section, no SAC description' : entry.r || 'SAC route'}
                     {entry.d ? ` · ${entry.d}` : ''}
                   </span>
                 </span>

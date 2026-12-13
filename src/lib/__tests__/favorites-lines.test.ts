@@ -3,10 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { favoriteCut, validateFavorites } from '@/lib/favorites';
 import { decodePolyline } from '@/lib/polyline';
 import { routeLineFeatures, routeLinesFC, sectionIds } from '@/components/map/geo';
-import type { TourIndexFile, TourLinesFile } from '@/lib/types';
+import type { TourDetail, TourIndexFile, TourLinesFile } from '@/lib/types';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain ESM build script, no types
 import { buildLines, decodePolyline as decodeScript, encodePolyline, simplifyIdx } from '../../../scripts/lines.mjs';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — plain ESM build script, no types
+import { SECTION_TEXT_DENY, SECTION_TEXT_MAX, shortName } from '../../../scripts/section-text.mjs';
 
 describe('favorites', () => {
   it('carries over the old saved list (ids)', () => {
@@ -89,5 +92,59 @@ describe('route lines', () => {
     const tourIds = new Set(index.tours.map((t) => t.id));
     expect(lines.sections.filter((s) => tourIds.has(s.id) || s.x !== 1).map((s) => s.id)).toEqual([]);
     expect(lines.lines.length).toBe(ids.size);
+  });
+
+  it('every drawn line opens a tour or a section that has its detail file', () => {
+    if (!existsSync('public/data/tour-lines.json')) return;
+    const lines = JSON.parse(readFileSync('public/data/tour-lines.json', 'utf8')) as TourLinesFile;
+    const index = JSON.parse(readFileSync('public/data/tours-index.json', 'utf8')) as TourIndexFile;
+    const known = new Set([...index.tours.map((t) => t.id), ...lines.sections.map((s) => s.id)]);
+    expect(lines.lines.filter(([id]) => !known.has(id)).map(([id]) => id)).toEqual([]);
+    expect(lines.lines.filter(([id]) => !existsSync(`public/data/tours/${id}.json`)).map(([id]) => id)).toEqual([]);
+  });
+
+  it('every section has a generated description, in its entry and its detail file, and joins only index tours', () => {
+    if (!existsSync('public/data/tour-lines.json')) return;
+    const lines = JSON.parse(readFileSync('public/data/tour-lines.json', 'utf8')) as TourLinesFile;
+    const index = JSON.parse(readFileSync('public/data/tours-index.json', 'utf8')) as TourIndexFile;
+    const tourIds = new Set(index.tours.map((t) => t.id));
+    const bad: string[] = [];
+    let withJoins = 0;
+    for (const s of lines.sections) {
+      if (typeof s.r !== 'string' || !s.r.trim() || s.r.length > SECTION_TEXT_MAX || SECTION_TEXT_DENY.test(s.r)) bad.push(`${s.id} r ${JSON.stringify(s.r)}`);
+      const d = JSON.parse(readFileSync(`public/data/tours/${s.id}.json`, 'utf8')) as TourDetail;
+      if (d.route !== s.r) bad.push(`${s.id} route ≠ r`);
+      if (d.joins !== undefined) {
+        withJoins++;
+        if (!Array.isArray(d.joins) || !d.joins.length || d.joins.length > 3 || d.joins.some((id) => !tourIds.has(id)))
+          bad.push(`${s.id} joins ${JSON.stringify(d.joins)}`);
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(lines.sections.length).toBeGreaterThan(0);
+    expect(withJoins).toBeGreaterThan(0);
+  });
+
+  it('every route a section’s line names can be opened from its sheet (it is in joins)', () => {
+    if (!existsSync('public/data/tour-lines.json')) return;
+    const lines = JSON.parse(readFileSync('public/data/tour-lines.json', 'utf8')) as TourLinesFile;
+    const index = JSON.parse(readFileSync('public/data/tours-index.json', 'utf8')) as TourIndexFile;
+    const nameOf = new Map(index.tours.map((t) => [t.id, shortName(t.n) as string]));
+    const bad: string[] = [];
+    for (const s of lines.sections) {
+      // "500 m SE of the X route" / "no described route within 1.5 km": near, not joined
+      if (/^\d+–\d+ m, (\d+(\.\d)? k?m [NESW]{1,2} of|no described route)/.test(s.r)) continue;
+      const named = [
+        ...s.r.matchAll(/\bthe (.+?) (?:route|and)\b/g),
+        ...s.r.matchAll(/\band (.+?) routes\b/g),
+        ...s.r.matchAll(/^Links two (.+?) routes\b/g),
+      ].map((m) => m[1]);
+      if (!named.length) continue;
+      const d = JSON.parse(readFileSync(`public/data/tours/${s.id}.json`, 'utf8')) as TourDetail;
+      const joined = new Set((d.joins ?? []).map((id) => nameOf.get(id)));
+      const missing = named.filter((n) => !joined.has(n));
+      if (missing.length) bad.push(`${s.id} "${s.r}" lacks ${missing.join(', ')}`);
+    }
+    expect(bad).toEqual([]);
   });
 });

@@ -1,23 +1,16 @@
 'use client';
 
-import { AlertTriangle, ChevronDown, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { ChevronDown, ExternalLink, RefreshCw, X } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { fmtAge, fmtCm, fmtM } from '@/lib/format';
-import type { SnowMapGrid, SnowMapLayerId, SnowStation } from '@/lib/types';
+import { fmtAge, fmtKm, fmtM } from '@/lib/format';
+import type { SnowMapGrid, SnowMapLayerId } from '@/lib/types';
 import { fmtNewSnow } from '../ConditionsSections';
 import { cx } from '../ui';
-import { SNOW_NO_DATA, SNOW_OUTLINE } from './colors';
+import { SNOW_OUTLINE } from './colors';
 import { SPOT_AREA_LINE } from './map-tap';
 import SnowLayerChips from './SnowLayerChips';
-import {
-  NEW_SNOW_STEPS,
-  SNOW_DEPTH_STEPS,
-  newestMeasurement,
-  snowStationMode,
-  snowStationView,
-  stationColor,
-} from './snow-layer';
-import { NO_VALUE_SWATCH, STATION_FILL, STATION_RING, cmSwatch, gridHasMissing, layerSwatches } from './snowmap-image';
+import { NEW_SNOW_STEPS, SNOW_DEPTH_STEPS, snowStationMode, type NearestStation } from './snow-layer';
+import { cmSwatch, gridHasMissing, layerSwatches, noValueSwatch } from './snowmap-image';
 import {
   SNOW_LAYER_TEXT,
   snowGridStatusText,
@@ -33,28 +26,16 @@ import {
 /** SLF's own snow maps (interpolated depth, new snow, …), for the full picture next to our estimates. */
 export const SLF_SNOW_MAP_URL = 'https://www.slf.ch/en/avalanche-bulletin-and-snow-situation/snow-maps/';
 
-/** Where the snow data stands: loading, in, or failed. Unknown (prop not passed) reads as "no data right now". */
+/** Where the snow map grid stands: loading, in, or failed. Unknown (prop not passed) reads as "loading". */
 export type SnowMapStatus = 'loading' | 'ok' | 'error';
 
 export interface SnowMapPanelProps {
-  stations: readonly SnowStation[];
   now: number;
   /** SLF's daily new snow is current (conditions.ts dailySnowCurrent): only then does it count as 24 h new snow. */
   dailyCurrent: boolean;
-  /**
-   * Last date of SLF's daily new snow (SnowReport.dailyDates), null/absent when it didn't load. Not current: "+N" is
-   * the measured change only, and the legend says why (didn't load / out of date).
-   */
-  dailyLastDate?: string | null;
-  fetchedAt?: string | null;
-  status?: SnowMapStatus;
-  onRetry?: () => void;
-  /** The station whose card is open. */
-  selected: SnowStation | null;
-  onCloseStation: () => void;
   /** Id of the open tour (null = none): opening one folds the legend, so it doesn't cover the framed route. */
   tour?: string | null;
-  /** The snow map's layer (default depth). It decides the title, ramp, time line and what the stations show. */
+  /** The snow map's layer (default depth). It decides the title, ramp, time line and caveat. */
   layer?: SnowMapLayerId;
   /** Switch the layer from the legend (without it the legend has no layer chips). */
   onLayer?: (layer: SnowMapLayerId) => void;
@@ -64,10 +45,12 @@ export interface SnowMapPanelProps {
   onRetryGrid?: () => void;
   /** The tap card for a spot on the snow map (null = none). */
   spot?: SnowSpot | null;
+  /** The nearest station's measurement at the spot (snow-layer.ts nearestStation), shown in its card; null = none. */
+  spotStation?: NearestStation | null;
   onCloseSpot?: () => void;
   /** Set when a wildlife or firing area lies under the spot: the spot card offers its rules (opens its card). */
   onSpotArea?: () => void;
-  /** Another card from a map tap (a wildlife or firing area), shown like the station and spot cards. */
+  /** Another card from a map tap (a wildlife or firing area), shown like the spot card. */
   card?: ReactNode;
   onCloseCard?: () => void;
 }
@@ -117,37 +100,6 @@ export function popupInFront(doc: Pick<Document, 'querySelector' | 'activeElemen
   return !!a.parentElement?.querySelector('[role="combobox"]');
 }
 
-/** Why "+N" is the measured change only, or null while SLF's daily new snow is current (or there are no stations). */
-export function dailyNotice(
-  stations: readonly SnowStation[],
-  dailyCurrent: boolean,
-  dailyLastDate?: string | null,
-): string | null {
-  if (dailyCurrent || !stations.length) return null;
-  return dailyLastDate
-    ? 'SLF’s new-snow data is out of date: +N is the measured change only.'
-    : 'SLF’s new-snow data didn’t load: +N is the measured change only.';
-}
-
-/** "Mon 8 Dec" of a YYYY-MM-DD date. */
-function fmtDate(date: string): string {
-  const dt = new Date(`${date}T12:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return date;
-  const opts = { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' } as const;
-  return dt.toLocaleDateString('en-GB', opts).replace(',', '');
-}
-
-/**
- * SLF's last daily new snow at the station, with its date, while that data is out of date: the tour page's station
- * flags still count it, the map's "+N" doesn't, and the card says so. null when current or unknown.
- */
-export function oldDailyText(s: SnowStation, dailyCurrent: boolean, dailyLastDate?: string | null): string | null {
-  if (dailyCurrent || !dailyLastDate || !Array.isArray(s.hn) || !s.hn.length) return null;
-  const v = s.hn[s.hn.length - 1];
-  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
-  return `SLF model, 24 h to 07:00 ${fmtDate(dailyLastDate)}: ${fmtNewSnow(v)}`;
-}
-
 /**
  * The legend's fold state. A tour opening folds it (it would cover most of the route framed between the search bar
  * and the sheet); tapping its title opens it again. Closing the tour puts it back as it was before.
@@ -165,21 +117,16 @@ export function foldForTour(s: LegendFold, tour: string | null): LegendFold {
   return { open: s.openBefore, tour: null, openBefore: s.openBefore };
 }
 
-/** "SLF stations, 25 min ago", or why there's nothing to show. */
-export function snowSourceText(
-  stations: readonly SnowStation[],
-  now: number,
-  fetchedAt?: string | null,
-  status?: SnowMapStatus,
-): string {
-  if (!stations.length) {
-    if (status === 'loading') return 'Loading SLF stations…';
-    if (status === 'error') return 'SLF stations didn’t load.';
-    return 'No SLF station data right now.';
-  }
-  const newest = newestMeasurement(stations);
-  if (newest) return `SLF stations, ${fmtAge(newest, new Date(now))}`;
-  return fetchedAt ? `SLF stations, updated ${fmtAge(fetchedAt, new Date(now))}` : 'SLF stations';
+/** The legend's media query for a wide screen: there it starts open; on a phone it starts folded (a pill). */
+export const LEGEND_OPEN_QUERY = '(min-width: 768px)';
+
+/**
+ * Whether the legend starts open: on a wide screen yes, on a phone no (open, it covers about half the map the user just
+ * switched the overlay on to see; the pill opens it with one tap). Without a window (server) open.
+ */
+export function legendStartsOpen(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+  return window.matchMedia(LEGEND_OPEN_QUERY).matches;
 }
 
 function TryAgain({ what, onClick }: { what: string; onClick: () => void }) {
@@ -197,14 +144,6 @@ function TryAgain({ what, onClick }: { what: string; onClick: () => void }) {
 }
 
 function Legend({
-  stations,
-  now,
-  dailyCurrent,
-  dailyLastDate,
-  fetchedAt,
-  status,
-  onRetry,
-  onCloseStation,
   onCloseSpot,
   onCloseCard,
   tour = null,
@@ -215,9 +154,10 @@ function Legend({
   onRetryGrid,
   collapsed,
 }: SnowMapPanelProps & { collapsed: boolean }) {
-  const [fold, setFold] = useState<LegendFold>(() =>
-    foldForTour({ open: true, tour: null, openBefore: true }, tour ?? null),
-  );
+  const [fold, setFold] = useState<LegendFold>(() => {
+    const open = legendStartsOpen();
+    return foldForTour({ open, tour: null, openBefore: open }, tour ?? null);
+  });
   // Another tour opened or the tour closed: adjust while rendering (no frame with the old fold).
   const next = foldForTour(fold, tour ?? null);
   if (next !== fold) setFold(next);
@@ -226,16 +166,10 @@ function Legend({
   const bodyId = useId();
   const showBody = open && !collapsed;
   const text = SNOW_LAYER_TEXT[layer] ?? SNOW_LAYER_TEXT.depth;
-  const mode = snowStationMode(layer);
-  const stationsOn = mode !== 'off';
   const shown = grid && grid.layer === layer ? grid : null;
-  const source = snowSourceText(stations, now, fetchedAt, status);
-  const notice = stationsOn ? dailyNotice(stations, dailyCurrent, dailyLastDate) : null;
   const classes = legendClasses(layer);
   // Past layers: the folded pill names when SLF's window ends ("New snow 24 h · to Sat 17:00").
   const pillTime = snowPillTime(layer, shown);
-  // A slope station's ring in a middle class, as the map draws it
-  const ringColor = stationColor(STATION_RING, mode === 'depth' ? 0 : 1, mode === 'depth' ? 3 : 4);
   const hatched = !!shown && gridHasMissing(shown);
   return (
     <section
@@ -253,7 +187,6 @@ function Legend({
         onClick={() => {
           // Folded for a card: opening the legend closes the card.
           if (collapsed) {
-            onCloseStation();
             onCloseSpot?.();
             onCloseCard?.();
             setOpen(true);
@@ -265,28 +198,15 @@ function Legend({
           {showBody ? text.title : text.short}
         </span>
         {/* Past layers always name the end of SLF's window ("to Sat 17:00"), so a day's numbers are never read as the
-            last 24 h; the other layers show the ramp. Folded (e.g. a tour is open), "+N" being only the measured change
-            is still said: in words where it fits (depth: no time there), else as a warning mark next to the time. */}
+            last 24 h; the other layers show the ramp. */}
         {!showBody && pillTime ? (
           <span className="whitespace-nowrap text-[12px] font-medium text-slate-600">{pillTime}</span>
         ) : null}
-        {!showBody && !notice && !pillTime ? (
+        {!showBody && !pillTime ? (
           <span aria-hidden className="flex gap-[2px]">
             {classes.map((c) => (
               <span key={c.color} className="h-2.5 w-1.5 rounded-[2px]" style={{ background: c.color }} />
             ))}
-          </span>
-        ) : null}
-        {!showBody && notice && !pillTime ? (
-          <span className="whitespace-nowrap text-[12px] font-medium text-amber-700">
-            <span aria-hidden>+N measured only</span>
-            <span className="sr-only">{notice}</span>
-          </span>
-        ) : null}
-        {!showBody && notice && pillTime ? (
-          <span className="inline-flex shrink-0 items-center text-amber-700" title={notice}>
-            <AlertTriangle size={14} strokeWidth={2.4} aria-hidden />
-            <span className="sr-only">{notice}</span>
           </span>
         ) : null}
         <ChevronDown
@@ -321,78 +241,24 @@ function Legend({
               <span
                 aria-hidden
                 className="inline-block h-2.5 w-5 shrink-0 rounded-[2px] ring-1 ring-inset ring-slate-900/10"
-                style={{ background: NO_VALUE_SWATCH }}
+                style={{ background: noValueSwatch(layer) }}
               />
               {snowNoValueText(layer)}
             </p>
           ) : null}
-          {stationsOn ? (
-            <>
-              <p className="mt-0.5 flex items-center gap-2 text-[12px] leading-snug text-slate-600">
-                <Disc color={SNOW_NO_DATA.fill} stroke={SNOW_NO_DATA.stroke} size={9} />
-                No current measurement
-              </p>
-              <p className="mt-1 flex items-center gap-2 text-[12px] leading-snug text-slate-600">
-                <Ring color={ringColor} size={9} />
-                Ring: on a slope, less representative
-              </p>
-              <p className="mt-1 text-[12px] leading-snug text-slate-600">
-                {mode === 'depth' ? (
-                  <>
-                    <span className="tabular font-bold text-slate-900">52 +23</span>: station depth, new snow in 24 h
-                  </>
-                ) : (
-                  <>
-                    <span className="tabular font-bold text-slate-900">+23</span>: station new snow in 24 h
-                  </>
-                )}
-              </p>
-            </>
-          ) : null}
-          {notice ? <p className="mt-1 text-[12px] leading-snug text-slate-600">{notice}</p> : null}
           <p className="mt-1 text-[12px] leading-snug text-slate-500">{snowLayerCaveat(layer, shown)}</p>
-          <div className="flex flex-wrap items-center justify-between gap-x-3">
-            {stationsOn ? <span className="text-[12px] text-slate-500">{source}</span> : null}
-            {stationsOn && status === 'error' && !stations.length && onRetry ? (
-              <TryAgain what="stations" onClick={onRetry} />
-            ) : null}
-            <a
-              href={SLF_SNOW_MAP_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-11 items-center gap-1 text-[13px] font-medium text-sky-700 hover:underline"
-            >
-              SLF snow map
-              <ExternalLink size={13} aria-hidden />
-            </a>
-          </div>
+          <a
+            href={SLF_SNOW_MAP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-11 items-center gap-1 text-[13px] font-medium text-sky-700 hover:underline"
+          >
+            SLF snow map
+            <ExternalLink size={13} aria-hidden />
+          </a>
         </div>
       ) : null}
     </section>
-  );
-}
-
-/** A slope station's mark: a ring in its class colour (the map draws it the same way). */
-function Ring({ color, size = 10 }: { color: string; size?: number }) {
-  return (
-    <span
-      aria-hidden
-      className="inline-block shrink-0 rounded-full bg-white"
-      style={{ width: size, height: size, boxShadow: `inset 0 0 0 2px ${color}` }}
-    />
-  );
-}
-
-function Stat({ label, value, sub, swatch }: { label: string; value: string; sub?: string; swatch?: string | null }) {
-  return (
-    <div className="min-w-0">
-      <div className="text-[12px] text-slate-500">{label}</div>
-      <div className="tabular flex items-center gap-1.5 text-[17px] font-semibold text-slate-900">
-        {swatch ? <Disc color={swatch} size={11} /> : null}
-        {value}
-      </div>
-      {sub ? <div className="text-[11px] leading-snug text-slate-500">{sub}</div> : null}
-    </div>
   );
 }
 
@@ -409,71 +275,61 @@ function CloseButton({ label, onClick }: { label: string; onClick: () => void })
   );
 }
 
-/** Card of one station: name, elevation, depth, 24 h new snow and when SLF measured it. Old measurements show no values. */
-export function StationCard({
-  station,
-  now,
-  dailyCurrent,
-  dailyLastDate,
-  onClose,
-}: {
-  station: SnowStation;
-  now: number;
-  dailyCurrent: boolean;
-  dailyLastDate?: string | null;
-  onClose: () => void;
-}) {
-  const v = snowStationView(station, now, dailyCurrent);
-  const name = station.label || station.code;
-  const age = station.time ? fmtAge(station.time, new Date(now)) : '';
-  const slope = station.type === 'SNOW_SLOPE';
-  const oldDaily = v.current ? oldDailyText(station, dailyCurrent, dailyLastDate) : null;
-  return (
-    <section
-      aria-label={`Snow station ${name}`}
-      className="glass pointer-events-auto mt-2 min-h-0 overflow-y-auto overscroll-contain rounded-2xl"
-    >
-      <div className="flex items-start gap-1 pl-3.5">
-        <div className="min-w-0 flex-1 pt-2.5">
-          <h3 className="truncate text-[15px] font-semibold leading-tight text-slate-900">{name}</h3>
-          <p className="mt-0.5 text-[13px] leading-snug text-slate-500">
-            <span className="tabular">{fmtM(station.elevation)}</span>
-            {slope ? ' · Measured on a slope, less representative' : ''}
-          </p>
-        </div>
-        <CloseButton label="Close station" onClick={onClose} />
-      </div>
-      <div className="px-3.5 pb-3">
-        {v.current ? (
-          <div className="mt-1 grid grid-cols-2 gap-3">
-            <Stat label="Snow depth" value={fmtCm(v.hs)} swatch={v.cls >= 0 ? stationColor(STATION_FILL, 0, v.cls) : null} />
-            <Stat
-              label="New snow, 24 h"
-              value={fmtNewSnow(v.n24)}
-              sub={dailyCurrent ? undefined : 'Measured change only'}
-            />
-          </div>
-        ) : (
-          <p className="mt-1 text-[14px] leading-snug text-slate-700">
-            {age ? `Last measured ${age}: too old to show.` : 'Measurement time unknown, so no values are shown.'}
-          </p>
-        )}
-        {oldDaily ? <p className="mt-1.5 text-[12px] leading-snug text-slate-600">{oldDaily}</p> : null}
-        <p className="mt-1.5 text-[12px] text-slate-500">{age ? `SLF, ${age}` : 'SLF'}</p>
-      </div>
-    </section>
-  );
+/**
+ * The spot card's station row: "Nearest station · 152 cm" (depth) or "Nearest station · +23 cm in 24 h" (last 24 h),
+ * then "Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago" (its height: flat-field stations sit well below the summits,
+ * so the number is not read as the one at the spot), with " · measured change only" on last 24 h while SLF's daily new
+ * snow isn't current. null on the layers without a row (72 h, forecasts).
+ */
+export function stationRowText(
+  near: NearestStation,
+  layer: SnowMapLayerId,
+  now: number,
+  dailyCurrent: boolean,
+): [string, string] | null {
+  const mode = snowStationMode(layer);
+  if (mode === 'off') return null;
+  const s = near.station;
+  const first =
+    mode === 'depth'
+      ? `Nearest station · ${Math.round(Math.max(0, near.value))} cm`
+      : `Nearest station · ${fmtNewSnow(near.value)} in 24 h`;
+  const name = s.label || s.code;
+  const where = Number.isFinite(s.elevation) ? `${name}, ${fmtM(s.elevation)}` : name;
+  const age = fmtAge(s.time, new Date(now));
+  // a tap right on the station: never "0 km away"
+  const dist = near.km < 0.05 ? 'under 0.1 km away' : `${fmtKm(near.km)} away`;
+  const parts = [where, dist, age, mode === 'new24' && !dailyCurrent ? 'measured change only' : ''];
+  return [first, parts.filter(Boolean).join(' · ')];
 }
 
 /**
- * Card of a spot on the snow map (a tap where no tour, route, line or station was hit): "≈ 35 cm", what it is and,
- * for SLF's past layers, the height of the spot and SLF's own numbers for the region; for model layers their
- * resolution. An estimate: the legend says so, and it never feeds a verdict.
+ * Card of a spot on the snow map (a tap where no tour, route or line was hit): "≈ 35 cm", what it is and, for SLF's
+ * past layers, the height of the spot and SLF's own numbers for the region; for model layers their resolution. On the
+ * depth and last-24-h layers, the nearest station's measurement under a hairline. An estimate: the card says so, and
+ * it never feeds a verdict.
  */
-export function SnowSpotCard({ spot, onClose, onArea }: { spot: SnowSpot; onClose: () => void; onArea?: () => void }) {
+export function SnowSpotCard({
+  spot,
+  onClose,
+  onArea,
+  station,
+  now,
+  dailyCurrent = false,
+}: {
+  spot: SnowSpot;
+  onClose: () => void;
+  onArea?: () => void;
+  /** The nearest station's measurement (null / absent: no row). */
+  station?: NearestStation | null;
+  now?: number;
+  dailyCurrent?: boolean;
+}) {
   const lines = snowSpotLines(spot);
   // the class colour as it looks on the map (and in the legend)
   const color = spot.state === 'ok' && spot.cm != null ? cmSwatch(spot.layer, spot.cm) : null;
+  const row = station ? stationRowText(station, spot.layer, now ?? Date.now(), dailyCurrent) : null;
+  const after = !!row || !!onArea;
   return (
     <section
       aria-label="Snow at this spot"
@@ -490,7 +346,7 @@ export function SnowSpotCard({ spot, onClose, onArea }: { spot: SnowSpot; onClos
         <CloseButton label="Close" onClick={onClose} />
       </div>
       {lines.length > 1 ? (
-        <div className={onArea ? 'px-3.5' : 'px-3.5 pb-3'}>
+        <div className={after ? 'px-3.5 pb-2' : 'px-3.5 pb-3'}>
           {lines.slice(1).map((l) => (
             <p key={l} className="mt-1 text-[12px] leading-snug text-slate-600">
               {l}
@@ -498,8 +354,15 @@ export function SnowSpotCard({ spot, onClose, onArea }: { spot: SnowSpot; onClos
           ))}
         </div>
       ) : (
-        <div className={onArea ? '' : 'pb-2'} />
+        <div className={after ? 'pb-1' : 'pb-2'} />
       )}
+      {row ? (
+        // a measurement next to the estimate: the nearest current flat-field station
+        <div className="border-t border-slate-900/10 px-3.5 pb-2.5 pt-2">
+          <p className="tabular text-[13px] font-semibold leading-snug text-slate-900">{row[0]}</p>
+          <p className="mt-0.5 text-[12px] leading-snug text-slate-500">{row[1]}</p>
+        </div>
+      ) : null}
       {onArea ? (
         // a wildlife or firing area under the spot: its card is a tap away (the snow map takes the tap otherwise)
         <button
@@ -516,27 +379,26 @@ export function SnowSpotCard({ spot, onClose, onArea }: { spot: SnowSpot; onClos
 }
 
 /**
- * The snow map's floating UI, top left under the search bar: the legend (collapsible, with the layer chips) and, after
- * a tap on a station or a spot, its card. While a card is open the legend folds to its title, so both fit above a
- * half-open sheet; it also folds when a tour opens (tap its title to open it), so the route stays in view.
+ * The snow map's floating UI, top left under the search bar: the legend (collapsible, with the layer chips; folded on
+ * a phone at first) and, after a tap on a spot, its card. While a card is open the legend folds to its title, so both
+ * fit above a half-open sheet; it also folds when a tour opens (tap its title to open it), so the route stays in view.
  */
 export default function SnowMapPanel(props: SnowMapPanelProps) {
-  const { selected, spot, card } = props;
+  const { spot, card } = props;
   return (
     <div className="skt-snow flex flex-col">
-      <Legend {...props} collapsed={!!selected || !!spot || !!card} />
+      <Legend {...props} collapsed={!!spot || !!card} />
       {card ? (
         card
-      ) : selected ? (
-        <StationCard
-          station={selected}
+      ) : spot ? (
+        <SnowSpotCard
+          spot={spot}
+          onClose={props.onCloseSpot ?? (() => undefined)}
+          onArea={props.onSpotArea}
+          station={props.spotStation}
           now={props.now}
           dailyCurrent={props.dailyCurrent}
-          dailyLastDate={props.dailyLastDate}
-          onClose={props.onCloseStation}
         />
-      ) : spot ? (
-        <SnowSpotCard spot={spot} onClose={props.onCloseSpot ?? (() => undefined)} onArea={props.onSpotArea} />
       ) : null}
     </div>
   );

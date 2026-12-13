@@ -389,6 +389,37 @@ describe('search rows (SearchPanel)', () => {
   });
 });
 
+describe('a matching place comes first (B10)', () => {
+  const davos = { label: 'Davos (GR)', lat: 46.8, lon: 9.83, kind: 'place' };
+  const glaris = { label: 'Davos Glaris (GR)', lat: 46.74, lon: 9.78, kind: 'place' };
+  const kinds = (items: SearchItem[]) => items.map((it) => (it.kind === 'place' ? `place:${it.place.label}` : it.kind));
+  const near = tour('st-1', 'Jakobshorn', 46.77, 9.85, 2590, 'Von Davos');
+
+  it('“davos” with no tour named Davos…: the place first, the rest unchanged', () => {
+    const items = searchItems([near], [], [davos, glaris], new Set(), new Set(), 'davos');
+    expect(kinds(items)).toEqual(['place:Davos (GR)', 'tour', 'place:Davos Glaris (GR)']);
+    // accents, case and spaces don't matter
+    expect(kinds(searchItems([near], [], [{ ...davos, label: 'Dávos' }], new Set(), new Set(), '  DAVOS ')))
+      .toEqual(['place:Dávos', 'tour']);
+  });
+
+  it('a tour named “Davoser…” keeps the order', () => {
+    const davoser = tour('st-2', 'Davoser Schwarzhorn', 46.7, 9.9, 3000);
+    const items = searchItems([davoser, near], [], [davos], new Set(), new Set(), 'davos');
+    expect(kinds(items)).toEqual(['tour', 'tour', 'place:Davos (GR)']);
+  });
+
+  it('a one-letter query, a place that doesn’t start with it, or no query: unchanged', () => {
+    expect(kinds(searchItems([near], [], [davos], new Set(), new Set(), 'd'))).toEqual(['tour', 'place:Davos (GR)']);
+    expect(kinds(searchItems([near], [], [glaris], new Set(), new Set(), 'glaris'))).toEqual([
+      'tour',
+      'place:Davos Glaris (GR)',
+    ]);
+    expect(kinds(searchItems([near], [], [davos], new Set(), new Set()))).toEqual(['tour', 'place:Davos (GR)']);
+    expect(kinds(searchItems([], [], [], new Set(), new Set(), 'davos'))).toEqual([]);
+  });
+});
+
 describe('search keys after a click (C12)', () => {
   const g = buildSectionSearch(
     {

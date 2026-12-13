@@ -293,7 +293,7 @@ export function trackLine(detail: TourDetail): FC {
   };
 }
 
-// Snow stations: snow-layer.ts (snowToGeoJSON).
+// Snow stations are not drawn on the map: the snow map's spot card names the nearest one (snow-layer.ts nearestStation).
 
 // ─────────────── risk-coloured route ───────────────
 

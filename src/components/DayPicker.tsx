@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { DayOption } from '@/lib/format';
 import { cx } from './ui';
 
-/** Small "Today ▾" chip with a popover of the next 7 days. Weather follows the chosen day. */
+/**
+ * Small "Today ▾" chip with a popover of the next 7 days. Weather follows the chosen day; verdicts show only for days
+ * the SLF bulletin covers (SkitourApp greys them for a later day).
+ */
 export default function DayPicker({
   days,
   value,
@@ -85,7 +88,7 @@ export default function DayPicker({
             );
           })}
           <p className="border-t border-slate-900/[0.06] px-4 pb-2 pt-2.5 text-[12px] leading-snug text-slate-500">
-            Weather follows the day. Risk uses the latest SLF bulletin.
+            Weather follows the day. Verdicts only for days the SLF bulletin covers.
           </p>
         </div>
       ) : null}

@@ -32,12 +32,30 @@ run time
 The browser only gets the slim index (`public/data/tours-index.json`, no terrain fingerprint `f`, no crossed
 regions `rr`); the full index stays on the server. While `/api/ratings` and `/api/bulletin` disagree on the
 publication time, list and map verdicts show as unknown ("Updating…"), never as a stale green.
+**Day picker**: the weather follows the picked day, but verdicts (list, map pins and clusters, route lines, the
+detail's verdict card, profile and route colours) are shown only for days the bulletin covers. A later day picked
+before the next bulletin is out shows no verdict: everything is grey, the verdict card says "No verdict yet" /
+"No SLF bulletin for tomorrow yet. Verdicts show once it’s out, usually at 17:00 the day before." (the open tour leaves
+the list's same day note out; the turnaround editor and its suggestion are hidden), and the "Favourable only" filter
+is paused without clearing it (faded, not tappable, and neither drawn nor announced as pressed: it is not in effect). The risk engine is not involved (the app uses `EMPTY_RATINGS` and the track's
+unknown rating), so `rateTour` and `rateTrack` still agree.
+**Open tour in the URL** (`?tour=<id>`, `src/lib/history.ts`): opening a tour with none open (list, map or search) pushes
+one history entry, so the phone's Back button or edge swipe closes it instead of leaving the app; switching routes in the
+sheet replaces that entry, and closing steps back over it (`history.back()`) only when it is ours. Our entries carry
+`{ skimanlyTour, skimanlyDoc }`, where `skimanlyDoc` is a per-page-load id: after a reload `history.state` survives,
+but the entry below belongs to the old page, so it no longer counts as ours and closing replaces instead. A shared
+link's first load already shows `?tour`, so nothing is pushed and Back leaves the app as expected. A `popstate`
+listener opens or closes the sheet to match the URL. Closing a tour eases the map back (300 ms) to where it was when
+the tour opened from none, unless it was moved by hand meanwhile (`TourMap`). Camera work that waits for the map to
+stop (the sheet's padding, the 3D route refinement) never starts inside MapLibre's own `moveend`
+(`map/camera-queue.ts`): that event fires synchronously when a new flight interrupts a running one, and a move started
+there leaves an orphan animation frame that freezes the map for good; it runs on a microtask once the map is still.
 
 ## Build pipeline and data contract (`scripts/build-tours.mjs`)
-Run `npm run build:tours` from the project root (cached under `scripts/.cache`, resumable with `--max-minutes=N`: exit code 75 = time budget used up, run it again). Writes `public/data/tours-index.json` (public, slim), `src/data/tours-index.full.json` (server only), `public/data/tours/{id}.json` (tours `st-<fid>` and network sections `sn-<fid>`), `public/data/tour-lines.json`, `src/data/section-summits.json` (server only), `public/data/sections-search.json`, `public/data/regions.geojson`, all from one build. `npm run build:lines` only re-simplifies `tour-lines.json` (and rewrites `section-summits.json` and `sections-search.json` from its sections) from the committed detail files.
+Run `npm run build:tours` from the project root (cached under `scripts/.cache`, resumable with `--max-minutes=N`: exit code 75 = time budget used up, run it again). Writes `public/data/tours-index.json` (public, slim), `src/data/tours-index.full.json` (server only), `public/data/tours/{id}.json` (tours `st-<fid>` and network sections `sn-<fid>`), `public/data/tour-lines.json`, `src/data/section-summits.json` (server only), `public/data/sections-search.json`, `public/data/regions.geojson`, all from one build. `npm run build:lines` (`scripts/build-lines.mjs`, offline, a few seconds) only re-simplifies `tour-lines.json` (and rewrites `section-summits.json` and `sections-search.json` from its sections, same `generatedAt`) from the committed detail files, and regenerates the section texts (below): each section's `r` in `tour-lines.json`, and the `route` and `joins` of its `tours/sn-*.json` — only those two keys, only in the files where they change; it never touches `st-*.json`, `tours-index.json` or the full index, and it writes nothing if a text fails the checks (exit code 1). Use it, not a full rebuild, to refresh the section texts: a full `build:tours` after the cache's 7 days refreshes the bulletin and IMIS downloads and rewrites every detail file.
 - **Region indexes never move** (`regionOrder`): every `ri`, fingerprint and `rr` regionIdx in every file indexes the one `regions` list, and a phone keeps the index it loaded for the whole session while it fetches detail files of a newer deploy. So the build reads the `regions` list of the `tours-index.json` it replaces (before writing anything; a dev run into a fresh `--out` reads `public/data`'s) and keeps it exactly as it is (also regions nothing uses any more), then appends region ids new to this build, sorted among themselves. A previous index that does not parse stops the build. `regionNames` covers every listed region (a region without a current name keeps the previous build's). `validate()` accepts unused regions and checks names, unique ids, and that the previous list stays in place.
-- **Network sections** (`sn-<smallest fid>`): the swisstopo lines without route info (no `target_name`) that are not listed as unnamed tours — connectors and side variants. Their ends are snapped within 25 m (single linkage) and lines are chained only through nodes where exactly two ends meet, so a section runs between junctions / free ends (or round a loop) and no gap wider than 25 m is bridged; lines shorter than 25 m are left out. A chain is kept when it is ≥ 150 m long, inside the SLF regions (≥ half of its samples and its top, as for unnamed tours) and not already shown by an index tour (< 80 % of its samples within 60 m of any tour's track). Sections go through the same terrain steps as tours (DEM, orientation low end → high end / inner top, regions, slope classes, aspect, wildlife zones, stations; no summit spur); one that fails a step, including the wildlife lookup, is dropped. Name without lookups: `Route near <nearest SAC target name within 8 km of the top>`, else `Ski route section`; no route text, grade, time or SAC link (an empty grade means no grade cap in the risk engine). Sections are **not tours**: they are never in `tours-index.json`, the full index or `/api/ratings`; their entries (public entry fields + `x: 1`, no `f` / `rr`) live in `tour-lines.json`, and the detail view rates them from the track like a tour. The shared `regions` list includes the regions sections cross (appended, see above), so every `ri` / regionIdx in every file indexes the same list. Their tops (`[lat, lon, el]` of every section entry, same rounding, same order) go to `src/data/section-summits.json` (`{ v: 1, generatedAt, points }`, written atomically with the same `generatedAt` as `tour-lines.json`): `/api/weather` serves those points next to the tour summits, still only known points. The sections named `Route near <summit>` also go to `public/data/sections-search.json` (contract `SectionSearchFile`: `{ v: 1, generatedAt, names, s }`, `names` = the summit names, rows `[n, nameIdx, lat, lon, el, lo, g]` for id `sn-<n>`, values as in the entry; same `generatedAt` as `tour-lines.json`, written atomically by both scripts; `Ski route section` is left out, there is nothing to search it by). The swisstopo fids of each section (in track direction) are a build record in `scripts/.cache/sections-fids.json`, which `--validate-only` never touches (it also keeps the last build's stats in `build-report.json`). The steep-aspect counts of sections are reported apart from the tours'. `--no-sections` skips them (then `tour-lines.json` holds the tours only).
-- **Map lines** (`tour-lines.json`, contract `TourLinesFile`): `{ v: 1, generatedAt, lines: [id, encoded polyline][], sections }` — every tour, then every section, simplified (Douglas–Peucker ~10 m, Google polyline 1e-5°, `scripts/lines.mjs`). `validate()` checks one line per tour and section (≥ 2 points, between the track's ends), section ids `sn-` and not in the index, every section detail file with the same checks as a tour's, and that `section-summits.json` matches the sections and `sections-search.json` holds exactly the `Route near` sections (same ids and values, valid name indexes, same `generatedAt`).
+- **Network sections** (`sn-<smallest fid>`): the swisstopo lines without route info (no `target_name`) that are not listed as unnamed tours — connectors and side variants. Their ends are snapped within 25 m (single linkage) and lines are chained only through nodes where exactly two ends meet, so a section runs between junctions / free ends (or round a loop) and no gap wider than 25 m is bridged; lines shorter than 25 m are left out. A chain is kept when it is ≥ 150 m long, inside the SLF regions (≥ half of its samples and its top, as for unnamed tours) and not already shown by an index tour (< 80 % of its samples within 60 m of any tour's track). Sections go through the same terrain steps as tours (DEM, orientation low end → high end / inner top, regions, slope classes, aspect, wildlife zones, stations; no summit spur); one that fails a step, including the wildlife lookup, is dropped. Name without lookups: `Route near <nearest SAC target name within 8 km of the top>`, else `Ski route section`; no grade, time or SAC link (an empty grade means no grade cap in the risk engine). **Route text**: one short line generated from the geometry (`scripts/section-text.mjs`, `describeSections`; offline, deterministic, whatever the input order) is the entry's `r` and the detail's `route`, e.g. "Branches off the Wildhorn route at 2050 m", "From Trifthütte at 2420 m up to the Hinter Tierberg route", "2130–2360 m, 1.2 km SE of the Les Ecorcheresses route". It states only what our own tracks show: which described route an end touches (≤ 20 m of its track, away from that tour's summit), an SAC summit at the top (≤ 150 m, at most 100 m below the SAC height), an SAC tour's start place at an end (≤ 300 m, ≤ 80 m in height; not "Start" or a label with " or "), DEM heights rounded to 10 m, and else the distance and compass direction to the nearest route within 1.5 km. Unnamed tours never supply a summit or place claim (some end well below the peak they are named after). Never direction of travel, grade, time or safety. Rules in order: over an inner top ("Over a 2720 m top, ends at 2520 m and 2580 m" / "both ends at 2520 m" when neither end is linked), traverse (the whole track spans < 40 m), up to an SAC summit, up to a route, up to a start place, branches off a route, from a start place, then meets / near / alone. The detail also gets `joins` (omitted when none): up to 3 `st-` ids of the tours the text relies on — those whose track an end touches, the SAC tour whose summit the top is, the SAC tour whose start place an end is at, the tour a "meets" section touches on the way. The tours the text names come first, in its order (a named route: its SAC-first nearest tour at that end), so every route the line names can be opened from the sheet (a test checks it on the committed data); the rest follow, SAC tours first, then nearest. Both `build-tours.mjs` (after the section loop, before writing) and `build-lines.mjs` write them. Display text only: never an input to a verdict. `validate()` requires every section `r` to be non-empty, ≤ 120 characters (`SECTION_TEXT_MAX`) and free of the deny-list (`SECTION_TEXT_DENY`: safe, easy, recommended, best, avalanche), `d` and `t` empty, the detail's `route` = `r` (`detailProblems`), and `joins`, when present, 1–3 distinct ids of index tours (never on a tour's detail). Sections are **not tours**: they are never in `tours-index.json`, the full index or `/api/ratings`; their entries (public entry fields + `x: 1`, no `f` / `rr`) live in `tour-lines.json`, and the detail view rates them from the track like a tour. The shared `regions` list includes the regions sections cross (appended, see above), so every `ri` / regionIdx in every file indexes the same list. Their tops (`[lat, lon, el]` of every section entry, same rounding, same order) go to `src/data/section-summits.json` (`{ v: 1, generatedAt, points }`, written atomically with the same `generatedAt` as `tour-lines.json`): `/api/weather` serves those points next to the tour summits, still only known points. The sections named `Route near <summit>` also go to `public/data/sections-search.json` (contract `SectionSearchFile`: `{ v: 1, generatedAt, names, s }`, `names` = the summit names, rows `[n, nameIdx, lat, lon, el, lo, g]` for id `sn-<n>`, values as in the entry; same `generatedAt` as `tour-lines.json`, written atomically by both scripts; `Ski route section` is left out, there is nothing to search it by). The swisstopo fids of each section (in track direction) are a build record in `scripts/.cache/sections-fids.json`, which `--validate-only` never touches (it also keeps the last build's stats in `build-report.json`). The steep-aspect counts of sections are reported apart from the tours'. `--no-sections` skips them (then `tour-lines.json` holds the tours only).
+- **Map lines** (`tour-lines.json`, contract `TourLinesFile`): `{ v: 1, generatedAt, lines: [id, encoded polyline][], sections }` — every tour, then every section, simplified (Douglas–Peucker ~10 m, Google polyline 1e-5°, `scripts/lines.mjs`). `validate()` checks one line per tour and section (≥ 2 points, between the track's ends), section ids `sn-` and not in the index, every section's route text and `joins` (above), every section detail file with the same checks as a tour's, and that `section-summits.json` matches the sections and `sections-search.json` holds exactly the `Route near` sections (same ids and values, valid name indexes, same `generatedAt`).
 - **Dev runs**: `--limit=N` / `--only=st-1,st-2` need `--out=<scratch dir>` outside `public/data` and `src` (the script refuses otherwise, also for another spelling of the same folder such as `Public/Data` on macOS or a symlink, and for a `--limit` that is not a whole number > 0). A limited run writes a partial set and prunes detail files, so it must never touch the real outputs. It still runs every stage that decides which tours exist (DEM, summit spurs, start places, orientation, unnamed-tour filters and names) on all routes, so which lines are sections, what covers them and what names them are those of a full build, and a chosen tour or section (`--only=sn-…`) comes out as in a full build; only slope classes, aspect, wildlife zones, stations and the output are limited (on a cold cache that means the DEM tiles and lookups of every route first).
 - **Slope tile cache**: opened slope tiles are cached; one computed while a neighbour tile was not downloaded yet is edge-clamped there, so every slope download drops the cached opened tiles next to each newly downloaded tile (the sections' download after the tours' pass) and they are recomputed.
 - **Track chaining**: multi-part SAC lines are chained greedily by nearest ends from the longest part. A part that joins the inside of the chain (Y-shaped route) is kept as a branch. If a branch climbs clearly higher than the track and closer to `target_altitude` (≥ 50 m; ≥ 100 m without a target), it is the summit spur. It is attached out and back at its junction (or extends the track at an end), so no terrain is dropped and the summit is a track sample.
@@ -95,7 +113,7 @@ The Map sheet (`LayersSheet.tsx`) has two groups of switches: **Avalanche** — 
 Wildlife and firing areas. Saved in `LayerPrefs.overlays` (`map/layer-prefs.ts`); `restricted` and `access` are new
 keys, on by default, and the old `wildlife` key (off by default and saved with every change) is ignored, so old prefs
 don't turn the new switches off. Layer order, bottom → top (`style.ts`, a test checks it): base → hillshade →
-restricted areas → snow raster → slope → danger fill / outline / snow-map edge → lifts, huts, stops → snow stations →
+restricted areas → snow raster → slope → danger fill / outline / snow-map edge → lifts, huts, stops →
 our route network, the open route, tours and labels. The restricted areas sit under the snow raster and the danger
 fill on purpose (below): their colours must never change a danger level or a snow class.
 The Map sheet's hints say what shows only zoomed in: "Lifts and huts open in winter, bus and train stops — shown as you
@@ -134,7 +152,7 @@ zoom in", "Wildlife zones and reserves, military firing — shown as you zoom in
   ms median vs WMTS ~70–135 ms but WMTS had ~1.1 s CloudFront misses in 4 of 6 views, so a view completed in 230–370 ms
   (WMS) vs 105–1130 ms (WMTS); warm both ~35 ms; WMS bytes are smaller. WMS renders polygons identically and seamlessly
   across tiles, but cuts point symbols at tile edges, so the point layers stay WMTS. A tap on an area (lowest priority:
-  after tours, routes, lines, stations, a card to close, anything to dismiss and the snow-map spot card;
+  after tours, routes, lines, a card to close, anything to dismiss and the snow-map spot card;
   `map/map-tap.ts`) reads the alpha of that tile's pixel (same URL, normally from the browser cache, 2.5 s limit). With
   the snow map on, its spot card takes nearly every tap, so where the areas are drawn the spot tap reads that pixel
   too (`spotLooksForArea`, abortable; only the latest spot's answer counts) and, on an area, the spot card adds a 44 px
@@ -177,95 +195,111 @@ zoom in", "Wildlife zones and reserves, military firing — shown as you zoom in
   selected label is drawn separately.
 Snow map ("Snow map" in the Map sheet, hint "Depth, new snow and forecast"; `map/snow-layer.ts`, `map/snowmap-*.ts`,
 `map/SnowLayerChips.tsx`, `map/SnowMapPanel.tsx`): one raster layer at a time from `/api/snowmap` (see "Snow map"
-below) plus, where they fit, the `/api/snow` stations. The layer (Depth · Last 24 h · Last 72 h · Next 24 h · Next
-48 h, 44 px chips) is chosen in the Map sheet or in the legend and saved in `LayerPrefs.snowLayer` (default `depth`,
-validated on load, `map/layer-prefs.ts`). The grid is fetched only while the snow map is on (`map/snowmap-data.ts`:
-per-layer promise cache, 10 min; failures not cached; a grid of another layer is rejected; 55 s timeout, longer than
-the server's 45 s build budget so a cold build is not cut off and retried), coloured per pixel into a canvas → PNG
-data URL (`map/snowmap-image.ts`) and shown through one MapLibre `image` source that the style builds once with a 1×1
-placeholder and `updateImage` swaps (raster opacity `SNOW_GRID_OPACITY` 0.7 at every zoom, linear resampling). It sits
-right above the base map/hillshade and the restricted areas, under the slope overlay, the danger outlines, lifts, huts
-and stops, routes, tours and labels. Depth
-uses `SNOW_DEPTH_COLORS` from 1 cm; new snow (past and forecast) uses its own teal ramp `NEW_SNOW_COLORS` (1–4, 5–9,
-10–19, 20–29, 30–49, 50–79, 80+ cm); under 1 cm and outside the mask are transparent; a pixel inside the mask without
-a value (`noValue`, below) is a solid neutral grey (`NO_VALUE_COLOR` `#7c7c7c`, drawn at 0.7 like the classes;
-far from every class in OKLab, tested), never transparent like "under 1 cm" — a per-pixel hatch stopped reading as
-one from z11 once the ~1.45 km pixels are resampled. The
-legend, the folded pill and the card show each class as the raster draws it: its colour at 0.7 over white
-(`layerSwatches`), so a colour on the map matches its own class, not a lower one (a test checks every class in OKLab;
-on the map's darker greys it reads darker, i.e. more snow, never less; the danger regions are outlines over it, see
-above). Over the snow map the route network gets a wider, more opaque white casing (`netPaint`) from z11
-(`NET_SNOW_CASING_ZOOM`; below it, where the network is a dense mesh, the plain casing, ramping in from 10.5), so the
-blue lines keep at least their plain-map contrast on the blue-violet depth classes. Stations: on Depth as below; on Last 24 h discs in
-the new-snow colours labelled "+N"; hidden on Last 72 h and the forecasts (their 24 h figure doesn't match). The
-legend shows the layer title (past layers "New snow, 24 h / 72 h (cm)", never "last": SLF's day ends at 17:00, up to
-~15 h before now; the chips keep "Last 24 h"), the ramp from 1 cm, a source/time line in Europe/Zurich time ("SLF
-stations + MeteoSwiss model · Sat 12:00" — "Model only — not corrected by stations · …" for a grid with `stations: 0`:
-true whether the stations failed or their readings are just over the blend's 6 h, while the discs still show them up
-to 36 h —, "SLF, per region · Wed 17:00 – Sat 17:00 · partly forecast", "Forecast, MeteoSwiss ICON ·
-Sat 16:00 – Mon 16:00"), a grey row only when the grid has no-value pixels (`snowNoValueText`: "Grey: no SLF numbers for these days" /
-"Grey: no model value"), one caveat line (depth "Estimates. It can be well off, even next to a station; the discs are
-the measurements." — "Estimates. Snow varies a lot over short distances. Model only: it can differ a lot from the
-stations." given a model-only grid —; the other layers "Estimates. Snow varies a lot over short distances.", forecasts
-adding "1 mm of water ≈ 1 cm of snow"; all end "No colour: under 1 cm."), the SLF snow map link and loading / "didn't load" + "Try again" states; folded, it shows the layer's short name
-and the ramp, or on past layers when SLF's window ends ("New snow 24 h · to Sat 17:00"). Folded with "+N" only the
-measured change: past layers keep the time and add an amber warning mark (the notice as its title and for screen
-readers); depth, with no time there, says "+N measured only". The layer chips are a radio
-group (`role="radiogroup"` / `radio`, `aria-checked`, one tab stop, arrow keys move the choice). A tap on the map that
-hits nothing of higher priority (tours, route lines, the open route, stations win) goes, in order (`map/map-tap.ts`):
-to close a station / spot card on screen (only that); to the app's `onMapClick` when it has something to dismiss
-(`mapTapDismisses`: the search, an open tour, the full sheet), so the snow map never takes that tap; else, where the
-grid has a value or a grey no-value, it opens a "Snow at this spot" card ("≈ 35 cm", "Under 1 cm", "253 cm or
-more" at the cap, or "No data here", a ring on the map). The card carries its own caveat (the legend folds meanwhile):
-depth "Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings
-(discs)." (the model alone: "Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from
-them.", from the grid's `stations: 0`; an older response without `stations`: "Model estimate (MeteoSwiss, ~1.5 km): it
-can differ a lot from the stations."), forecasts "Model forecast
-(MeteoSwiss, ~2 km). 1 mm of water ≈ 1 cm of snow."; past layers add the spot's height ("here, ~2400 m": the mean of
-the z10 terrarium pixels in the grid pixel, as the builder computed it, `map/snowmap-probe.ts`), SLF's window ("SLF,
-Fri 17:00 – Sat 17:00 · partly forecast"), SLF's numbers for its region ("SLF for Davos: 56 cm at 1500 m, 78 cm at
-2500 m", region from `regions.geojson` at the pixel centre) and "Estimate from SLF's numbers for the region, spread by
-height."; a grey (no-value) spot says "SLF gives no new-snow numbers here for these days." / "No model value here.". A spot
-whose layer fails to load is dropped (no invisible card). Where the wildlife and firing areas are drawn, the card
-can add "Wildlife or firing area here · Rules" (see above).
-Stations (Depth layer): one disc each coloured by depth class (0, 1–24, 25–49, 50–99, 100–149, 150–199, 200+ cm, light blue →
-violet, `SNOW_DEPTH_COLORS`, 0 cm white) in the class colours as the raster and legend show them (`layerSwatches`,
-`snowmap-image.ts STATION_FILL` / `STATION_RING`, used by the disc and ring expressions, the legend's "Ring" row and
-the station card's swatch; a test checks the style evaluates to exactly those), with the dark outline, and labelled with the depth plus, from 1 cm, the 24 h new snow ("52 +23": the higher of
-`hs24` and the last `hn`, `hn` only while `dailySnowCurrent`). While SLF's daily data is current this is the station
-flags' figure; when it is out of date or didn't load, "+N" is the measured change only (the station flags and the
-tour page still count the last `hn`), the legend says so ("…is out of date" / "…didn't load: +N is the measured change
-only") and the card adds "Measured change only" plus SLF's last daily value with its date ("SLF model, 24 h to 07:00
-Tue 8 Dec: +23 cm"). Slope stations (`SNOW_SLOPE`, less representative) are rings in their class colour, not filled
-discs, with a legend row. Nothing is interpolated
-between stations (the raster is a separate model / per-region source, never fitted to them; SLF's own snow maps have
-no licence for reuse and are only linked). A measurement older than `STATION_MAX_AGE_H` (or without a time) is a small grey
-disc without numbers. Colliding labels drop out (most new snow placed first), discs never do; they sit under the route
-lines, the open route and the tours, which also win a tap over a station's invisible 44 px hit disc. A tap opens a
-card (name, elevation, depth, 24 h new snow, "SLF, 25 min ago", "Measured on a slope, less representative" for
-`SNOW_SLOPE`); Escape (unless a menu, the search or a modal is in front) or a tap elsewhere closes it. The collapsible
-legend ("SLF stations, 25 min ago", link "SLF snow map") sits top left under the search bar, clear of the map buttons
-and above the sheet; its body scrolls when the space is short. It folds to its title while a station card is open and
-whenever a tour opens (so it doesn't cover the framed route); tapping the title opens it. Attribution: "Avalanche and
-snow data © SLF" and "Snow model © MeteoSwiss" (link meteoswiss.admin.ch; also in the Map sheet footer with "The
-snow map is an estimate and never changes a verdict." and in the About sheet's sources).
+below). **No station discs on any layer**: the measurements are one tap away, in the spot card's station row (below),
+and in every tour's Snow section. The layer (Depth · Last 24 h · Last 72 h · Next 24 h · Next 48 h, 44 px chips) is
+chosen in the Map sheet or in the legend and saved in `LayerPrefs.snowLayer` (default `depth`, validated on load,
+`map/layer-prefs.ts`). The grid is fetched while the snow map is on, and the depth layer also while a tour is open
+(its "Little snow at the start" card, below; same cache) (`map/snowmap-data.ts`: per-layer promise cache, 10 min;
+failures not cached; a grid of another layer is rejected; 55 s timeout, longer than the server's 45 s build budget so
+a cold build is not cut off and retried), drawn into a canvas → PNG data URL (`map/snowmap-image.ts`) and shown
+through one MapLibre `image` source that the style builds once with a 1×1 placeholder and `updateImage` swaps (raster
+opacity `SNOW_GRID_OPACITY` 0.7 at every zoom, linear resampling). The image is drawn at `gridUpsample` image pixels
+per cell and side (`GRID_UPSAMPLE` 4, fewer only if a side would pass 4096 px: 1432 × 936 for the 358 × 234 grid,
+drawn once per grid): each image pixel takes the bilinear interpolation of the 2 × 2 nearest cells that hold a value
+(`smoothValue`; the weights are renormalised over those cells only), and is then classified. The masks stay per
+cell: a pixel whose own cell is outside the mask (255) stays transparent and one whose own cell has no value stays
+grey, so no value is ever extrapolated into a no-data or no-value cell, and a smoothed value never leaves the range of
+the cells it comes from. The spot card reads the same smoothed value under the finger (`gridValueAt`: null only
+outside the bbox, `missing` on a no-value cell), so its number and swatch are what is drawn there. The raster sits
+right above the base map/hillshade and the restricted areas, under the slope overlay, the danger outlines, lifts,
+huts and stops, routes, tours and labels. Depth uses `SNOW_DEPTH_COLORS` from 1 cm; new snow (past and forecast) uses
+its own teal ramp `NEW_SNOW_COLORS` (1–4, 5–9, 10–19, 20–29, 30–49, 50–79, 80+ cm); under 1 cm and outside the mask
+are transparent; a pixel inside the mask without a value (`noValue`, below) is a neutral grey, never transparent like
+"under 1 cm" (a per-pixel hatch stopped reading as one from z11 once the ~1.45 km pixels are resampled): on Depth
+`NO_VALUE_COLOR` `#7c7c7c`, opaque in the image (0.7 on the map, like the classes); on the new-snow layers a lighter
+`NEW_SNOW_NO_VALUE_COLOR` `#888888` at pixel alpha 200 (`NEW_SNOW_NO_VALUE_ALPHA`; ≈ 0.55 on the map, ≈ `#bebebe` on
+white), calmer where SLF gives no numbers for whole regions; the depth grey stays darker, as the lighter one would sit
+too close to the depth blues. Each grey stays far from every class of its layer in OKLab (new snow ≥ 0.083), from
+white and from the page background (tested); `noValueSwatch(layer)` gives the legend's grey row. The legend, the
+folded pill and the card show each class as the raster draws it: its colour at 0.7 over white (`layerSwatches`), so
+a colour on the map matches its own class, not a lower one (a test checks every class in OKLab; on the map's darker
+greys it reads darker, i.e. more snow, never less; the danger regions are outlines over it, see above). Over the
+snow map the route network gets a wider, more opaque white casing (`netPaint`) from z11 (`NET_SNOW_CASING_ZOOM`;
+below it, where the network is a dense mesh, the plain casing, ramping in from 10.5), so the blue lines keep at least
+their plain-map contrast on the blue-violet depth classes. The legend shows the layer title (past layers "New snow,
+24 h / 72 h (cm)", never "last": SLF's day ends at 17:00, up to ~15 h before now; the chips keep "Last 24 h"), the
+ramp from 1 cm, a source/time line in Europe/Zurich time ("SLF stations + MeteoSwiss model · Sat 12:00" — "Model
+only — not corrected by stations · …" for a grid with `stations: 0`: true whether the stations failed or their
+readings are just over the blend's 6 h, while the spot card's station row still shows them up to 36 h —, "SLF, per
+region · Wed 17:00 – Sat 17:00 · partly forecast", "Forecast, MeteoSwiss ICON · Sat 16:00 – Mon 16:00") with "Try
+again" when the grid didn't load, a grey row only when the grid has no-value pixels (`snowNoValueText`: "Grey: no SLF
+numbers for these days" / "Grey: no model value"), one caveat line (`snowLayerCaveat`: depth "Estimates: can be well
+off, even next to a station. Tap the map for the nearest measurement. No colour: under 1 cm." — "Estimates. Snow
+varies a lot over short distances. Model only: it can differ a lot from the stations. Tap the map for the nearest
+measurement. No colour: under 1 cm." given a model-only grid —; Last 24 h "Estimates. Snow varies a lot over short
+distances. Tap the map for the nearest measurement. No colour: under 1 cm."; Last 72 h "Estimates. Snow varies a lot
+over short distances. No colour: under 1 cm."; the forecasts "Estimates. Snow varies a lot over short distances.
+1 mm of water ≈ 1 cm of snow. No colour: under 1 cm.") and the SLF snow map link. **On a phone the legend starts
+folded** (narrower than 768 px; open on a wider screen): folded, it shows the layer's short name and the ramp, or on
+past layers when SLF's window ends ("New snow 24 h · to Sat 17:00"), never a number; tapping it opens it. The layer
+chips are a radio group (`role="radiogroup"` / `radio`, `aria-checked`, one tab stop, arrow keys move the choice). A
+tap on the map that hits nothing of higher priority (tours, route lines and the open route win) goes, in order
+(`map/map-tap.ts`): to close a spot card on screen (only that); to the app's `onMapClick` when it has something to
+dismiss (`mapTapDismisses`: the search, an open tour, the full sheet), so the snow map never takes that tap; else,
+where the grid has a value or a grey no-value, it opens a "Snow at this spot" card ("≈ 35 cm", "Under 1 cm", "253 cm
+or more" at the cap, or "No data here", a ring on the map; rounded to the cm as the image and the classes round it, so
+a blended 0.5–0.99 cm drawn in the first class reads "≈ 1 cm" next to that swatch). The card carries its own caveat (the legend folds
+meanwhile): depth "Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from what a
+station measures." (the model alone: "Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a
+lot from them.", from the grid's `stations: 0`; an older response without `stations`: "Model estimate (MeteoSwiss,
+~1.5 km): it can differ a lot from the stations."), forecasts "Model forecast (MeteoSwiss, ~2 km). 1 mm of water ≈
+1 cm of snow."; past layers add the spot's height ("here, ~2400 m": the mean of the z10 terrarium pixels in the grid
+pixel, as the builder computed it, `map/snowmap-probe.ts`), SLF's window ("SLF, Fri 17:00 – Sat 17:00 · partly
+forecast"), SLF's numbers for its region ("SLF for Davos: 56 cm at 1500 m, 78 cm at 2500 m", region from
+`regions.geojson` at the pixel centre) and "Estimate from SLF's numbers for the region, spread by height."; a grey
+(no-value) spot says "SLF gives no new-snow numbers here for these days." / "No model value here.". A spot whose
+layer fails to load is dropped (no invisible card).
+**Station row** (Depth and Last 24 h only; `snow-layer.ts nearestStation`, `snowStationMode`): under the card's lines,
+after a hairline, the nearest flat-field station (not `SNOW_SLOPE`, less representative) within 25 km of the tapped
+spot (`STATION_ROW_KM`) with a current measurement of the layer's figure (`stationCurrent`, no older than
+`STATION_MAX_AGE_H`; on a tie the lower code): "Nearest station · 152 cm" (depth `hs`) or "Nearest station · +23 cm
+in 24 h" (`stationNewSnow24`: the higher of `hs24` and the last `hn`, `hn` only while `dailySnowCurrent`), then
+"Weissfluhjoch, 2540 m · 3.1 km away · 25 min ago" ("under 0.1 km away" for a tap right on it) — on Last 24 h while
+SLF's daily data isn't current also " · measured change only". The station's height is shown because flat-field stations sit a median ~390 m below the
+summits, so the reading is not taken for the value at the tapped spot. No row on Last 72 h and the forecasts (their
+figure doesn't match a station's 24 h), while the stations load or failed, or when none is in reach. Where the
+wildlife and firing areas are drawn, the card can add "Wildlife or firing area here · Rules" below it (see above). The
+legend sits top left under the search bar, clear of the map buttons and above the sheet; its body scrolls when the
+space is short. It folds to its title while a spot card is open and whenever a tour opens (so it doesn't cover the
+framed route). The raster is never fitted to the stations beyond the depth blend below, and SLF's own snow maps have
+no licence for reuse and are only linked. Attribution: "Avalanche and snow data © SLF" and "Snow model © MeteoSwiss"
+(link meteoswiss.admin.ch; also in the Map sheet footer with "The snow map is an estimate and never changes a
+verdict." and in the About sheet's sources).
 Route lines: our own vector layer from `public/data/tour-lines.json` (`TourLinesFile`: every index tour plus every
 network section as a ~10 m Douglas–Peucker, Google-encoded polyline), drawn swisstopo-blue from zoom 10 with a
 finger-wide transparent hit layer. It replaces the `ch.swisstopo-karto.skitouren` raster, which could not be tapped.
 A tap opens the line's route; several lines under the finger open a "Routes here" picker (tours first). The file
 loads once the route layer is on and the map is zoomed in past 9.5 (or a section is opened), and goes to the map
 worker in batches of 400 lines while the page is idle. Sections (`x: 1`, id `sn-…`) open and are rated from their
-track like tours, but never appear in the list, clusters or `/api/ratings`. Search lists them after the tours
+track like tours, but never appear in the list, clusters or `/api/ratings`; the picker and the section's sheet show its
+generated line (`r`), and the sheet lists the tours it joins (`joins`, every route the line names among them), each with its own verdict. Search lists them after the tours
 (`src/lib/search.ts`, data from `sections-search.json`, loaded once search is used): up to 3 groups per query, one per
 summit name (`Route near X`, every query word must match X, at least 3 characters), with no verdict mark; each member
 shows its distance and direction from its own nearest index tour named X within 8.5 km (an SAC route, i.e. one with
 an SAC grade or time, first: the build named the section after one; else any tour of that name; else none) and the
 members are sorted by it, unknown last. A group header and "Show all N" keep the focus in the search field, and the
-keys (arrows, Enter, Escape) work anywhere in the panel. Picking a section opens it like a
+keys (arrows, Enter, Escape) work anywhere in the panel. Places (`/api/geocode`) come last, headed "Places", except
+when the query is clearly a place (`placeFirst` in `SearchPanel.tsx`: at least 2 characters, the first place's name
+starts with it and no tour's name does, accents and case ignored): then that place leads and the rest follow as
+"More places". Picking a place flies to zoom 11. Picking a section opens it like a
 tapped line and centres the map on its top; "Show all on map" turns the route lines on and frames the group. A
 section is only a piece of a route, so it is **never shown as Favourable** (`src/lib/section.ts`): only its own
 terrain is rated, not the way to and from it. A green section shows "No verdict — only this section is rated";
-orange and red stay (its own terrain already makes the outing at least that bad).
+orange and red stay (its own terrain already makes the outing at least that bad). With no verdict its route line and
+profile draw no green either (`src/lib/section-track.ts`: green samples go grey, orange and red samples stay). The
+sheet's line under the title drops the generated text's height span ("1470–2260 m, …"): the meta line right below
+gives the span from the track itself; the weather card's point is "At the upper end of this section" (the end the
+section is oriented to, which need not be its highest point).
 
 ## Your version of a tour (`src/lib/trim.ts`) and favourites (`src/lib/favorites.ts`)
 A cut = where you turn around (`b`, metres along the track); your route always starts at the tour's start. There is
@@ -383,8 +417,39 @@ Live snow data never changes a verdict. It is shown next to it, in sky and slate
   never says powder (likely/maybe become "New snow — ≈N cm in the last days raises avalanche danger today").
 
 ## Snow map (`/api/snowmap`, `src/lib/server/snowmap*.ts`, `depth-blend.ts`, `meteoswiss.ts`, `snowgrid.ts`, `src/lib/grib2.ts`)
-**Display only.** No layer is ever an input to `rateTour` / `rateTrack`, `/api/ratings`, the snow filters, the
-per-tour snow estimate or the guide; every view labels it as an estimate, and the disclaimer and SLF links stay.
+**Display only.** No layer is ever an input to `rateTour` / `rateTrack`, `rateCut`, `/api/ratings`, the list, the snow
+filters, the per-tour snow estimate or the guide; every view labels it as an estimate, and the disclaimer and SLF links
+stay. Its one consumer outside the map is the open tour's **"Little snow at the start"** card (`src/lib/snow-start.ts`,
+pure; `SnowStartCard.tsx`), display only as well. It uses the depth layer only when it is corrected by stations
+(`stations` > 0; a model-only grid shows nothing) and its time is at most 12 h old (`usableDepthGrid`, judged by a
+clock of its own, `useDepthClock`, that is set when a grid arrives or another tour opens and every 10 min while a
+tour is open — the tick is keyed on whether a tour is open, so hopping between tours never restarts it — not by the
+bulletin clock),
+sampled along the open track up to its summit through `gridValueAt`. Depths are compared and shown rounded to the cm,
+as the map rounds them; a point with no value is never snow. A track stored summit first (three SAC tracks) gets no
+card. It appears only when the start has a value under 30 cm (`SKI_MIN_CM` = the station flags' `THIN_SNOW_CM`; "Hardly any snow" under 10 cm; sections and SAC descents — "Abfahrt …", "Descente …",
+"Discesa …" (`isDescentRoute`) whose track does run up from the bottom of the run: it climbs to its top and starts
+within 100 m of its lowest point (`isDescentTrack`; 384 of the 404, the others start at the top or climb a summit
+first and keep "at the start") — say "at the low end"), and says where the snow starts: the first sample from which a full 300 m of the track (`SKIS_ON_WINDOW_M`,
+before the summit) all have ≥ 30 cm ("Snow from about 1200 m, ≈ 1.5 km in. You may have to carry your skis until
+then."; a descent: "Snow down to about 1000 m, ≈ 1.5 km from the low end. Below that you may have to carry your
+skis."; on a track under 2 km the distance in metres). With 300 m or more of no value before any snow line (outside
+Switzerland; on a track under 600 m to the top, half of the way up) it says "No snow data for part of the way up."
+and nothing more; with snow only in the last < 300 m
+before the top, "Little snow almost to the top."; else "Little snow all the way up.". After a snow line, 300 m or more
+of thin snow adds "Little snow again further on." (descents: "higher up"), 300 m or more without a value "No snow data
+for part of the way.". **Start higher**: up to 3 other routes to the same
+summit (`sameSummitRoutes`, in its easiest-first order, never by verdict) that start at least 200 m higher **and**
+whose lowest point is at least 200 m higher (`HIGHER_START_M`), aren't descents (by the text alone), don't start at a
+hut (start label, or the head of the route text when the label says nothing — all of it for a descent; "Chamona"
+counts), whose track begins where they start (not: the summit as the first sample; an SAC route whose stated gain is
+≥ 150 m more than its track climbs to the top, `MISSING_CLIMB_M` — partial geometry, e.g. st-855 begins on the Hummel
+summit; a swisstopo line without SAC grade, time or link whose start has no name), have ≥ 30 cm
+at their start and less than 300 m of track below their summit with under 30 cm or no value; none for a descent; each shows its own `/api/ratings` mark (grey when missing) and opens to its own
+full-track verdict ("Each route has its own verdict."), never a partial rating. There is still no "start later" on the
+same route (see "Your version of a tour"). Nothing here says safer or easier: on 12 Dec the alternatives were as
+often worse as better. The map tends to over-read thin sites, so the card will sometimes not appear, and will rarely
+invent thin snow.
 - **Response** (`SnowMapGrid`, ≈ 112–120 KB JSON): `w`×`h` bytes, base64, on the fixed grid below; byte v = v·`unitCm`
   cm (depth 2, new snow 1), values capped at 253 (≤ 506 cm depth; the card says "253 cm or more"); 255 = outside the
   mask; `noValue` 254 = inside the mask but no value (a region SLF gives no numbers for, a pixel without a height, a
@@ -430,7 +495,7 @@ per-tour snow estimate or the guide; every view labels it as an estimate, and th
   above the stations, and far from any. Whole grid ≈ 0.25 s.
   **Fallbacks:** stations fail, time out or have no recent flat-field reading → the model alone, `stations: 0`,
   source `meteoswiss-kenda-ch1`; the legend says "Model only — not corrected by stations" (also true when the
-  readings are just over 6 h old, which the discs still show up to 36 h; "didn't load" would be wrong then), the
+  readings are just over 6 h old, which the spot card's station row still shows up to 36 h; "didn't load" would be wrong then), the
   card "Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them.", the memo keeps it 2 min
   (`MODEL_ONLY_TTL_MS`) and the CDN 2 min (`SNOWMAP_CACHE_MODEL_ONLY`), and the browser's copy expires after 2 min
   (`SNOW_MAP_MODEL_ONLY_TTL_MS`; loaded again when the app comes back to the foreground or the layer is picked again,
@@ -498,17 +563,17 @@ per-tour snow estimate or the guide; every view labels it as an estimate, and th
   67–71 % within ±20 cm; the model alone: 35 cm, r 0.24, 30 %), but with a tail: ~22 of 126 stations are more than
   30 cm off, 8–9 more than 40 cm and 4–5 more than 50 cm, mostly thin sites shown far too deep (SPN2 7 cm measured,
   66–70 cm on the map; GOS2 12 → 62–70; BOG2 12 → 48–50): a ~1.45 km pixel and a regression over 10 stations don't
-  reproduce one site. Hence the legend's "It can be well off, even next to a station". Variants tried
+  reproduce one site. Hence the legend's "can be well off, even next to a station". Variants tried
   and not better: other k (6–12), scales (20–40 km), β 0.25, model gradients, log-space residuals, an asymmetric
   height taper; adding MeteoSwiss' SMN stations as inputs (mixed: better 1000–1600 m RMSE, worse IMIS median and
   ±20 cm) — not used. **Limits:** tuned on one storm's data (11–12 Dec 2026); no outlier check of a faulty sensor
   beyond 0–800 cm; on summits more than ~200–400 m above every nearby station, in regions without stations (Jura,
   parts of Ticino) and on valley floors it is (close to) the model alone, which can be well off (it was ~90 cm where
-  under 30 cm was measured), and next to a station it can still be well off (above). The legend says "Estimates. It
-  can be well off, even next to a station; the discs are the measurements."; the card "Estimate from SLF stations and
-  the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings (discs)." (model only: "Model only
-  (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them."). The station discs drawn on top
-  are the measurements. The evaluation ran offline on downloaded
+  under 30 cm was measured), and next to a station it can still be well off (above). The legend says "Estimates: can
+  be well off, even next to a station. Tap the map for the nearest measurement."; the card "Estimate from SLF stations
+  and the MeteoSwiss model (~1.5 km). It can differ a lot from what a station measures." (model only: "Model only
+  (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them."). The measurements themselves are
+  one tap away: the spot card's station row and every tour's Snow section. The evaluation ran offline on downloaded
   snapshots and is not part of the repo; re-check it with new data before changing `DEPTH_BLEND`.
 - **Accuracy, other layers**: the regridding is exact (map pixel = the nearest KENDA cell's value, median difference
   0.7 cm). The past layers follow SLF's numbers exactly; spread to the station heights they match the measured 24 h

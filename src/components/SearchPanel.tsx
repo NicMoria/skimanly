@@ -1,7 +1,7 @@
 'use client';
 
 import { ChevronDown, MapPin, Route, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { geocode, type PlaceResult, type PlaceSearch } from '@/lib/data';
 import { fmtKm, fmtM } from '@/lib/format';
 import {
@@ -27,9 +27,26 @@ export type SearchItem =
   | { kind: 'sectionsMap'; group: SectionGroup }
   | { kind: 'place'; place: PlaceResult };
 
+/** Lowercase, accents and surrounding spaces removed: "  Davos " → "davos", "Älggi" → "alggi". */
+export function foldQuery(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+/**
+ * The best place goes first when the query is clearly a place: at least 2 characters, the first place's name starts
+ * with it, and no tour's name does ("davos" → Davos, not a Piz … somewhere near it).
+ */
+export function placeFirst(tours: readonly TourIndexEntry[], places: readonly PlaceResult[], query: string): boolean {
+  const q = foldQuery(query);
+  if (q.length < 2 || !places[0]) return false;
+  if (!foldQuery(places[0].label).startsWith(q)) return false;
+  return !tours.some((t) => foldQuery(t.n).startsWith(q));
+}
+
 /**
  * The result rows in order (also the arrow-key order): tours, then each section group (a group of one as its section;
- * an open group with its first GROUP_PAGE sections, "Show all N" and "Show all on map"), then places.
+ * an open group with its first GROUP_PAGE sections, "Show all N" and "Show all on map"), then places. A place whose
+ * name starts with the query, when no tour's does, comes first (placeFirst).
  */
 export function searchItems(
   tours: TourIndexEntry[],
@@ -37,8 +54,11 @@ export function searchItems(
   places: PlaceResult[],
   expanded: ReadonlySet<string>,
   showAll: ReadonlySet<string>,
+  query = '',
 ): SearchItem[] {
-  const out: SearchItem[] = tours.map((tour) => ({ kind: 'tour' as const, tour }));
+  const first = placeFirst(tours, places, query) ? places[0] : null;
+  const out: SearchItem[] = first ? [{ kind: 'place', place: first }] : [];
+  for (const tour of tours) out.push({ kind: 'tour', tour });
   for (const group of groups) {
     if (group.members.length === 1) {
       out.push({ kind: 'section', group, member: group.members[0], nested: false });
@@ -54,7 +74,7 @@ export function searchItems(
     if (!all) out.push({ kind: 'more', group });
     out.push({ kind: 'sectionsMap', group });
   }
-  for (const place of places) out.push({ kind: 'place', place });
+  for (const place of places) if (place !== first) out.push({ kind: 'place', place });
   return out;
 }
 
@@ -202,8 +222,8 @@ export default function SearchPanel({
   }, [open]);
 
   const items = useMemo(
-    () => searchItems(tours, groups, places, expanded, showAll),
-    [tours, groups, places, expanded, showAll],
+    () => searchItems(tours, groups, places, expanded, showAll, q),
+    [tours, groups, places, expanded, showAll, q],
   );
 
   useEffect(() => {
@@ -275,8 +295,13 @@ export default function SearchPanel({
 
   const query = q.trim();
   const listId = 'search-results';
+  const firstTour = items.findIndex((it) => it.kind === 'tour');
   const firstSection = items.findIndex((it) => it.kind === 'group' || it.kind === 'section');
-  const firstPlace = items.findIndex((it) => it.kind === 'place');
+  // A run of places gets a header: the leading place (placeFirst) and the rest after tours and sections.
+  const placeHeader = (i: number): string | null => {
+    if (items[i].kind !== 'place' || (i > 0 && items[i - 1].kind === 'place')) return null;
+    return i > 0 && items[0].kind === 'place' ? 'More places' : 'Places';
+  };
   const header = (text: string) => (
     <div className="px-4 pb-1 pt-3 text-[13px] font-medium text-slate-500" aria-hidden>
       {text}
@@ -429,28 +454,32 @@ export default function SearchPanel({
       {query ? (
         <div className="glass-strong absolute inset-x-0 top-[56px] z-10 max-h-[min(70dvh,560px)] animate-pop-in overflow-y-auto overscroll-contain rounded-3xl py-2 shadow-float">
           <ul id={listId} role="listbox" aria-label="Search results">
-            {tours.length > 0 ? (
-              <li role="presentation" className="px-4 pb-1 pt-2 text-[13px] font-medium text-slate-500">
-                Tours
-              </li>
-            ) : null}
-            {items.map((it, i) => (
-              <li
-                key={key(it, i)}
-                role="option"
-                id={`sr-${i}`}
-                aria-selected={i === active}
-                aria-label={
-                  it.kind === 'section' && it.nested
-                    ? [`Route near ${it.group.name}`, sectionLine(it.member), sectionWhere(it.member)].filter(Boolean).join(', ')
-                    : undefined
-                }
-              >
-                {i === firstSection ? header('Route sections') : null}
-                {i === firstPlace ? header('Places') : null}
-                {row(it, i)}
-              </li>
-            ))}
+            {items.map((it, i) => {
+              const placeTitle = placeHeader(i);
+              return (
+                <Fragment key={key(it, i)}>
+                  {i === firstTour ? (
+                    <li role="presentation" className="px-4 pb-1 pt-2 text-[13px] font-medium text-slate-500">
+                      Tours
+                    </li>
+                  ) : null}
+                  <li
+                    role="option"
+                    id={`sr-${i}`}
+                    aria-selected={i === active}
+                    aria-label={
+                      it.kind === 'section' && it.nested
+                        ? [`Route near ${it.group.name}`, sectionLine(it.member), sectionWhere(it.member)].filter(Boolean).join(', ')
+                        : undefined
+                    }
+                  >
+                    {i === firstSection ? header('Route sections') : null}
+                    {placeTitle ? header(placeTitle) : null}
+                    {row(it, i)}
+                  </li>
+                </Fragment>
+              );
+            })}
           </ul>
           {items.length === 0 && !placesLoading ? (
             <p className="px-4 py-3 text-[14px] text-slate-500">

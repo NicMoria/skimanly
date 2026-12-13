@@ -4,23 +4,12 @@ import type {
   SourceSpecification,
   StyleSpecification,
 } from '@maplibre/maplibre-gl-style-spec';
-import type { MapOverlays, SnowMapLayerId } from '@/lib/types';
-import {
-  HALO,
-  INK,
-  INK_SOFT,
-  MAP_BACKGROUND,
-  RISK_COLORS,
-  ROUTE_BLUE,
-  SKY,
-  SNOW_NO_DATA,
-  SNOW_OUTLINE,
-} from './colors';
+import type { MapOverlays } from '@/lib/types';
+import { HALO, INK, INK_SOFT, MAP_BACKGROUND, RISK_COLORS, ROUTE_BLUE, SKY } from './colors';
 import { DONUT_PREFIX } from './images';
 import { EMPTY_FC, HIDDEN_RAMP } from './geo';
 import { RESTRICTED_MIN_ZOOM, restrictedTileTemplate } from './restricted';
-import { snowStationMode, stationClassColor } from './snow-layer';
-import { EMPTY_IMAGE_URL, SNOW_GRID_OPACITY, STATION_FILL, STATION_RING } from './snowmap-image';
+import { EMPTY_IMAGE_URL, SNOW_GRID_OPACITY } from './snowmap-image';
 
 /** The whole map style, built inline once. Props only ever toggle visibility / paint / data. */
 
@@ -77,9 +66,8 @@ export const DANGER_FILL_CARRIES_LEVEL = 0.15;
 // ─────────────── ids ───────────────
 
 /**
- * Layers each overlay switches. The snow map's grid and the station layers have a second condition on top (TourMap):
- * the grid shows once the current layer's image is in, the stations only where their numbers fit the layer
- * (SNOW_STATION_LAYERS, snow-layer.ts snowStationMode).
+ * Layers each overlay switches. The snow map's grid has a second condition on top (TourMap): it shows once the current
+ * layer's image is in. The snow map draws no stations: their measurements are in the spot card (nearest station).
  */
 export const OVERLAY_LAYERS: Record<keyof MapOverlays, string[]> = {
   slope: ['ov-slope'],
@@ -87,7 +75,7 @@ export const OVERLAY_LAYERS: Record<keyof MapOverlays, string[]> = {
   restricted: ['ov-restricted'],
   access: ['ov-lifts', 'ov-huts', 'ov-stops'],
   danger: ['danger-fill', 'danger-line', 'danger-edge'],
-  snow: ['snow-grid', 'snow-hit', 'snow-circle', 'snow-sel', 'snow-probe', 'snow-label'],
+  snow: ['snow-grid', 'snow-probe'],
 };
 
 /**
@@ -103,14 +91,12 @@ export function dangerLayers(o: { danger: boolean; grid: boolean }): Record<'dan
 
 /**
  * Visibility of every layer that depends on the snow map's state (TourMap applies it whenever an input changes; the
- * style starts from it): the raster only once the current layer's image is in (`gridShown`), the stations where their
- * numbers fit the layer, the spot ring with the switch, and the danger layers by whether the raster is drawn.
+ * style starts from it): the raster only once the current layer's image is in (`gridShown`), the spot ring with the
+ * switch, and the danger layers by whether the raster is drawn.
  */
-export function snowMapVisibility(v: { snow: boolean; stations: boolean; danger: boolean; gridShown: boolean }): Record<string, boolean> {
+export function snowMapVisibility(v: { snow: boolean; danger: boolean; gridShown: boolean }): Record<string, boolean> {
   const grid = v.snow && v.gridShown;
-  const out: Record<string, boolean> = { [L.snowGrid]: grid, [L.snowProbe]: v.snow };
-  for (const id of SNOW_STATION_LAYERS) out[id] = v.snow && v.stations;
-  return { ...out, ...dangerLayers({ danger: v.danger, grid }) };
+  return { [L.snowGrid]: grid, [L.snowProbe]: v.snow, ...dangerLayers({ danger: v.danger, grid }) };
 }
 
 /**
@@ -120,19 +106,12 @@ export function snowMapVisibility(v: { snow: boolean; stations: boolean; danger:
  */
 export const DANGER_FILL_OPACITY: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 7, 0.36, 9, 0.3, 12.5, 0.045];
 
-/** The snow stations' layers: hidden on the snow map layers whose numbers they don't match. */
-export const SNOW_STATION_LAYERS = ['snow-hit', 'snow-circle', 'snow-sel', 'snow-label'] as const;
-
 export const L = {
   hillshade: 'hillshade',
   dangerFill: 'danger-fill',
   dangerLine: 'danger-line',
   snowGrid: 'snow-grid',
   snowProbe: 'snow-probe',
-  snowHit: 'snow-hit',
-  snowCircle: 'snow-circle',
-  snowSel: 'snow-sel',
-  snowLabel: 'snow-label',
   netCasing: 'net-casing',
   netLine: 'net-line',
   netHit: 'net-hit',
@@ -167,7 +146,6 @@ export const S = {
   terrain: 'dem-terrain',
   shade: 'dem-shade',
   regions: 'regions',
-  snow: 'snow',
   snowGrid: 'snow-grid',
   snowProbe: 'snow-probe',
   lines: 'route-lines',
@@ -190,9 +168,6 @@ export function tourLabelFilter(selectedGroup: string | null): ExpressionSpecifi
 
 /** Layers a tap can hit, in priority order. */
 export const TAP_LAYERS = [L.selPoint, L.tourPoint, L.altHit, L.netHit, L.cluster] as const;
-
-/** Filter of the ring around the snow station whose card is open ('' = none: station codes are never empty). */
-export const snowSelFilter = (code: string | null): ExpressionSpecification => ['==', ['get', 'code'], code ?? ''];
 
 /**
  * Where the snow map image sits until the first grid is in (the grid's own bbox replaces it): Switzerland. The image
@@ -304,11 +279,6 @@ const summitLabel = (scale = 1): ExpressionSpecification => [
   { 'text-font': ['literal', [FONT_REGULAR]], 'font-scale': 0.84 * scale, 'text-color': INK_SOFT },
 ];
 
-/** A snow station with a current depth (cls ≥ 0); grey stations (cls −1) have no numbers. */
-const snowCurrent: ExpressionSpecification = ['>=', ['get', 'cls'], 0];
-/** A current station measured on a slope (snow-layer.ts `slope`): a ring in its class colour, not a filled disc. */
-const snowSlopeRing: ExpressionSpecification = ['all', snowCurrent, ['==', ['get', 'slope'], 1]];
-
 // ─────────────── style ───────────────
 
 function raster(layer: string, fmt: 'jpeg' | 'png', maxzoom: number, attribution = SWISSTOPO_ATTR): SourceSpecification {
@@ -325,18 +295,15 @@ function raster(layer: string, fmt: 'jpeg' | 'png', maxzoom: number, attribution
 const vis = (on: boolean) => (on ? 'visible' : 'none') as 'visible' | 'none';
 
 /**
- * `snowLayer`: the snow map's layer at build time (stations show only where they fit it; default depth). `snowGrid`:
- * whether its raster image is in (default false: the style starts with a placeholder, so the danger fill shows until
- * TourMap swaps the image in).
+ * `snowGrid`: whether the snow map's raster image is in (default false: the style starts with a placeholder, so the
+ * danger fill shows until TourMap swaps the image in).
  */
-export function buildStyle(overlays: MapOverlays, opts: { snowLayer?: SnowMapLayerId; snowGrid?: boolean } = {}): StyleSpecification {
+export function buildStyle(overlays: MapOverlays, opts: { snowGrid?: boolean } = {}): StyleSpecification {
   const snowVis = snowMapVisibility({
     snow: overlays.snow,
-    stations: snowStationMode(opts.snowLayer ?? 'depth') !== 'off',
     danger: overlays.danger,
     gridShown: opts.snowGrid ?? false,
   });
-  const stationsOn = snowVis[L.snowCircle];
   const sources: Record<string, SourceSpecification> = {
     'src-winter': raster('ch.swisstopo.pixelkarte-farbe-winter', 'jpeg', 18),
     'src-slope': raster('ch.swisstopo.hangneigung-ueber_30', 'png', 17),
@@ -373,8 +340,8 @@ export function buildStyle(overlays: MapOverlays, opts: { snowLayer?: SnowMapLay
       attribution: TERRAIN_ATTR,
     },
     [S.regions]: { type: 'geojson', data: EMPTY_FC },
-    [S.snow]: { type: 'geojson', data: EMPTY_FC },
-    // the snow map grid: one image (a PNG data URL drawn from /api/snowmap), swapped with updateImage
+    // the snow map grid: one image (a PNG data URL drawn from /api/snowmap, 4× finer than the grid), swapped with
+    // updateImage
     [S.snowGrid]: { type: 'image', url: EMPTY_IMAGE_URL, coordinates: SNOW_GRID_PLACEHOLDER },
     [S.snowProbe]: { type: 'geojson', data: EMPTY_FC },
     [S.lines]: { type: 'geojson', data: EMPTY_FC },
@@ -434,9 +401,9 @@ export function buildStyle(overlays: MapOverlays, opts: { snowLayer?: SnowMapLay
       paint: { 'raster-opacity': restrictedOpacity(snowVis[L.snowGrid]) },
     },
 
-    // the snow map (depth, new snow, forecast): an estimate on a ~1.45 km grid. Right above the base map and the
-    // restricted areas, so the slope overlay, the danger regions, lifts, the routes, the tours and every label stay on
-    // top of it.
+    // the snow map (depth, new snow, forecast): an estimate on a ~1.45 km grid, drawn as a smooth 4× image (classes
+    // with crisp edges, snowmap-image.ts gridRgba). Right above the base map and the restricted areas, so the slope
+    // overlay, the danger regions, lifts, the routes, the tours and every label stay on top of it.
     {
       id: L.snowGrid,
       type: 'raster',
@@ -527,76 +494,8 @@ export function buildStyle(overlays: MapOverlays, opts: { snowLayer?: SnowMapLay
       paint: { 'raster-opacity': 0.85 },
     },
 
-    // SLF snow stations: one disc each, coloured by class (depth, or 24 h new snow on the last-24-h layer)
+    // the spot whose snow map card is open: a ring where the finger landed
     {
-      // invisible 44 px tap target (queried on tap; opacity 0 is still hit-testable)
-      id: L.snowHit,
-      type: 'circle',
-      source: S.snow,
-      layout: { visibility: vis(stationsOn) },
-      // viewport scale: still 44 px on screen when the 3D view is pitched
-      paint: {
-        'circle-radius': 22,
-        'circle-color': '#000000',
-        'circle-opacity': 0,
-        'circle-stroke-width': 0,
-        'circle-pitch-scale': 'viewport',
-      },
-    },
-    {
-      id: L.snowCircle,
-      type: 'circle',
-      source: S.snow,
-      layout: { visibility: vis(stationsOn), 'circle-sort-key': ['get', 'cls'] },
-      paint: {
-        'circle-radius': [
-          'interpolate',
-          ['linear'],
-          ['zoom'],
-          6,
-          ['case', snowCurrent, 4.5, 3],
-          9,
-          ['case', snowCurrent, 6, 4],
-          13,
-          ['case', snowCurrent, 8.5, 5.5],
-        ],
-        // the class colours as the raster shows them (layerSwatches): a disc matches its own legend swatch
-        'circle-color': ['case', snowSlopeRing, '#ffffff', stationClassColor(STATION_FILL) as ExpressionSpecification],
-        'circle-stroke-color': [
-          'case',
-          snowSlopeRing,
-          stationClassColor(STATION_RING) as ExpressionSpecification,
-          snowCurrent,
-          SNOW_OUTLINE,
-          SNOW_NO_DATA.stroke,
-        ],
-        'circle-stroke-width': [
-          'interpolate',
-          ['linear'],
-          ['zoom'],
-          6,
-          ['case', snowSlopeRing, 2, 1],
-          12,
-          ['case', snowSlopeRing, 3, 1.4],
-        ],
-      },
-    },
-    {
-      // ring around the station whose card is open
-      id: L.snowSel,
-      type: 'circle',
-      source: S.snow,
-      filter: snowSelFilter(null),
-      layout: { visibility: vis(stationsOn) },
-      paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 8.5, 9, 10.5, 13, 13.5],
-        'circle-color': 'rgba(0,0,0,0)',
-        'circle-stroke-color': INK,
-        'circle-stroke-width': 2.5,
-      },
-    },
-    {
-      // the spot whose snow map card is open: a ring where the finger landed
       id: L.snowProbe,
       type: 'circle',
       source: S.snowProbe,
@@ -645,33 +544,6 @@ export function buildStyle(overlays: MapOverlays, opts: { snowLayer?: SnowMapLay
       layout: { visibility: vis(overlays.skiRoutes), 'line-cap': 'round', 'line-join': 'round' },
       // opacity 0: MapLibre skips drawing it, while taps still find it (queryRenderedFeatures)
       paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': 22 },
-    },
-
-    // snow station labels: "52 +23" (depth, new snow in 24 h) or "+23" (new snow in 24 h, on the last-24-h layer).
-    // Above the network lines, below the alternatives, the
-    // open route and the tours, so they never hide a route's colours. Colliding labels drop out; the discs stay.
-    {
-      id: L.snowLabel,
-      type: 'symbol',
-      source: S.snow,
-      filter: snowCurrent,
-      layout: {
-        visibility: vis(stationsOn),
-        'text-field': ['format', ['get', 'label'], {}, ['get', 'fresh'], { 'font-scale': 0.92 }],
-        'text-font': [FONT_BOLD],
-        'text-size': ['interpolate', ['linear'], ['zoom'], 7, 11, 12, 12.5],
-        'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
-        'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 7, 0.55, 12, 0.8],
-        'text-justify': 'auto',
-        'text-padding': 1,
-        'symbol-sort-key': ['get', 'sk'],
-      },
-      paint: {
-        'text-color': INK,
-        'text-halo-color': HALO,
-        'text-halo-width': 1.6,
-        'text-halo-blur': 0.3,
-      },
     },
 
     // other routes to the selected summit: thin dashed lines in their verdict colour, tap to switch

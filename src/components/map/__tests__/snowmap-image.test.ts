@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { NEW_SNOW_COLORS, SNOW_DEPTH_COLORS } from '../colors';
+import type { SnowMapGrid } from '@/lib/types';
 import {
   GRID_NO_DATA,
+  GRID_UPSAMPLE,
+  NEW_SNOW_NO_VALUE_ALPHA,
+  NEW_SNOW_NO_VALUE_COLOR,
   NO_VALUE_COLOR,
-  NO_VALUE_SWATCH,
   SNOW_GRID_OPACITY,
   cellBounds,
   cellCenter,
@@ -21,6 +24,7 @@ import {
   gridMaxByte,
   gridNoValue,
   gridRgba,
+  gridUpsample,
   gridValueAt,
   isForecastLayer,
   isNewSnowLayer,
@@ -31,7 +35,10 @@ import {
   lonOfX,
   mercX,
   mercY,
+  noValuePixel,
+  noValueSwatch,
   overWhite,
+  smoothValue,
 } from '../snowmap-image';
 import { BBOX, b64, makeGrid } from './snowmap-fixtures';
 
@@ -136,19 +143,27 @@ describe('classing', () => {
   });
 
   it('paints opaque class colours and leaves no data / under 1 cm fully transparent', () => {
-    // row 0: 0 cm, 2 cm, 100 cm, no data; rows 1–2: no data
-    const g = makeGrid('depth', [0, 1, 50, 255, ...new Array(8).fill(255)]);
+    // 4× per side; every value cell here has only no-data neighbours, so each draws its own class all over
+    const k = GRID_UPSAMPLE;
+    const cellPx = (px: Uint8ClampedArray, g: SnowMapGrid, col: number, row: number) => {
+      const out = new Set<string>();
+      for (let Y = row * k; Y < (row + 1) * k; Y++)
+        for (let X = col * k; X < (col + 1) * k; X++) out.add(px.slice((Y * g.w * k + X) * 4, (Y * g.w * k + X) * 4 + 4).join(','));
+      return [...out];
+    };
+    // row 0: 0 cm, no data, 100 cm, no data; row 1: no data; row 2: no data ×3, 2 cm
+    const g = makeGrid('depth', [0, 255, 50, 255, 255, 255, 255, 255, 255, 255, 255, 1]);
     const px = gridRgba(g);
-    expect(px).toHaveLength(4 * 3 * 4);
-    const at = (i: number) => [...px.slice(i * 4, i * 4 + 4)];
-    expect(at(0)).toEqual([0, 0, 0, 0]);
-    expect(at(1)).toEqual([...rgb(SNOW_DEPTH_COLORS[1]), 255]);
-    expect(at(2)).toEqual([...rgb(SNOW_DEPTH_COLORS[4]), 255]);
-    expect(at(3)).toEqual([0, 0, 0, 0]);
-    const n = gridRgba(makeGrid('next24', [0, 1, 25, 80, ...new Array(8).fill(255)]));
-    expect([...n.slice(4, 8)]).toEqual([...rgb(NEW_SNOW_COLORS[0]), 255]);
-    expect([...n.slice(8, 12)]).toEqual([...rgb(NEW_SNOW_COLORS[3]), 255]);
-    expect([...n.slice(12, 16)]).toEqual([...rgb(NEW_SNOW_COLORS[6]), 255]);
+    expect(px).toHaveLength(4 * k * 3 * k * 4);
+    expect(cellPx(px, g, 0, 0)).toEqual(['0,0,0,0']); // under 1 cm: nothing
+    expect(cellPx(px, g, 1, 0)).toEqual(['0,0,0,0']); // no data: nothing
+    expect(cellPx(px, g, 2, 0)).toEqual([[...rgb(SNOW_DEPTH_COLORS[4]), 255].join(',')]);
+    expect(cellPx(px, g, 3, 2)).toEqual([[...rgb(SNOW_DEPTH_COLORS[1]), 255].join(',')]);
+    const n = makeGrid('next24', [1, 255, 25, 255, 255, 255, 255, 255, 255, 255, 255, 80]);
+    const npx = gridRgba(n);
+    expect(cellPx(npx, n, 0, 0)).toEqual([[...rgb(NEW_SNOW_COLORS[0]), 255].join(',')]);
+    expect(cellPx(npx, n, 2, 0)).toEqual([[...rgb(NEW_SNOW_COLORS[3]), 255].join(',')]);
+    expect(cellPx(npx, n, 3, 2)).toEqual([[...rgb(NEW_SNOW_COLORS[6]), 255].join(',')]);
   });
 
   it('needs a canvas for the image (none on the server)', () => {
@@ -179,9 +194,20 @@ describe('geometry', () => {
       for (let col = 0; col < g.w; col++) {
         const [lon, lat] = cellCenter(g, col, row);
         expect(gridCell(g, lon, lat)).toEqual({ col, row });
-        expect(gridValueAt(g, lon, lat)).toEqual({ col, row, cm: (row * g.w + col) * 10, missing: false, capped: false });
+        // the value drawn there: the cell's own, blended a little towards its neighbours (never past them)
+        const v = gridValueAt(g, lon, lat)!;
+        expect(v).toMatchObject({ col, row, missing: false, capped: false });
+        const near: number[] = [];
+        for (let r = Math.max(0, row - 1); r <= Math.min(g.h - 1, row + 1); r++)
+          for (let c = Math.max(0, col - 1); c <= Math.min(g.w - 1, col + 1); c++) near.push((r * g.w + c) * 10);
+        expect(v.cm!).toBeGreaterThanOrEqual(Math.min(...near));
+        expect(v.cm!).toBeLessThanOrEqual(Math.max(...near));
       }
     }
+    // one pixel per cell (k = 1): exactly the cell's value
+    for (let row = 0; row < g.h; row++)
+      for (let col = 0; col < g.w; col++)
+        expect(smoothValue(g, col, row, 1)).toEqual({ col, row, cm: (row * g.w + col) * 10, missing: false, capped: false });
     // the middle row is centred in Mercator: its centre lies north of the plain mid-latitude
     expect(cellCenter(g, 0, 1)[1]).toBeGreaterThan((s + n) / 2);
     const [, south, , north] = cellBounds(g, 0, 1);
@@ -229,19 +255,36 @@ describe('no value and the cap', () => {
     expect(gridNoValue(makeGrid('past72', bytes, { noValue: 255 }))).toBeNull();
   });
 
-  it('paints no-value pixels a solid neutral grey (no per-pixel hatch), never like "under 1 cm" (transparent)', () => {
+  it('paints no-value cells a solid neutral grey (no per-pixel hatch), never like "under 1 cm" (transparent)', () => {
+    const k = gridUpsample(g);
+    const W = g.w * k;
     const px = gridRgba(g);
-    const at = (i: number) => [...px.slice(i * 4, i * 4 + 4)];
-    const grey = [...rgb(NO_VALUE_COLOR), 255];
-    for (let i = 0; i < bytes.length; i++) if (bytes[i] === 254) expect(at(i), `pixel ${i}`).toEqual(grey);
+    const at = (X: number, Y: number) => [...px.slice((Y * W + X) * 4, (Y * W + X) * 4 + 4)];
+    // new snow: the lighter grey, partly transparent (it doesn't weigh on the map)
+    const grey = [...rgb(NEW_SNOW_NO_VALUE_COLOR), NEW_SNOW_NO_VALUE_ALPHA];
+    expect(noValuePixel('past72')).toEqual({ color: NEW_SNOW_NO_VALUE_COLOR, alpha: NEW_SNOW_NO_VALUE_ALPHA });
+    for (let Y = 0; Y < g.h * k; Y++)
+      for (let X = 0; X < W; X++) {
+        const own = bytes[Math.floor(Y / k) * g.w + Math.floor(X / k)];
+        if (own === 254) expect(at(X, Y), `pixel ${X},${Y}`).toEqual(grey);
+        else expect(at(X, Y), `pixel ${X},${Y}`).not.toEqual(grey);
+        if (own === 255) expect(at(X, Y), `pixel ${X},${Y}`).toEqual([0, 0, 0, 0]); // outside: nothing
+      }
     // every no-value pixel the same: it reads as an area at any zoom, whatever the resampling
     expect(bytes.filter((b) => b === 254).length).toBeGreaterThan(1);
-    expect(at(0)).toEqual([...rgb(NEW_SNOW_COLORS[0]), 255]);
-    expect(at(3)).toEqual([0, 0, 0, 0]); // outside: nothing
+    // the 4 cm cell has only no-value and no-data neighbours: its own class all over, nothing blended in
+    for (let Y = 0; Y < k; Y++) for (let X = 0; X < k; X++) expect(at(X, Y)).toEqual([...rgb(NEW_SNOW_COLORS[0]), 255]);
     expect(gridHasMissing(g)).toBe(true);
     expect(gridHasMissing(makeGrid('past72', [4, 4, ...new Array(10).fill(255)], { noValue: 254 }))).toBe(false);
+    // depth keeps the darker, opaque grey
+    const d = makeGrid('depth', [254, ...new Array(11).fill(255)], { noValue: 254 });
+    expect([...gridRgba(d).slice(0, 4)]).toEqual([...rgb(NO_VALUE_COLOR), 255]);
+    expect(noValuePixel('depth')).toEqual({ color: NO_VALUE_COLOR, alpha: 255 });
     // the legend swatch is the grey as the map shows it (at the raster's opacity over white)
-    expect(NO_VALUE_SWATCH).toBe(overWhite(NO_VALUE_COLOR));
+    expect(noValueSwatch('depth')).toBe(overWhite(NO_VALUE_COLOR));
+    expect(noValueSwatch('past24')).toBe(overWhite(NEW_SNOW_NO_VALUE_COLOR, (SNOW_GRID_OPACITY * NEW_SNOW_NO_VALUE_ALPHA) / 255));
+    expect(noValueSwatch('past24')).toBe('#bebebe');
+    expect(noValueSwatch('next48')).toBe(noValueSwatch('past72'));
   });
 
   it('a tap there is "missing" (a card that says so), a capped value is "this or more"', () => {
@@ -311,17 +354,186 @@ describe('legend colours match the raster as drawn', () => {
 
   it('the no-value grey is neutral and far from every class of every layer, also on the map’s light greys', () => {
     const chroma = (hex: string) => Math.hypot(oklab(hex)[1], oklab(hex)[2]);
-    expect(chroma(NO_VALUE_COLOR)).toBeLessThan(0.005);
-    for (const layer of ['depth', 'past24'] as const) {
+    for (const layer of ['depth', 'past24', 'past72', 'next24', 'next48'] as const) {
+      const { color, alpha } = noValuePixel(layer);
+      expect(chroma(color), layer).toBeLessThan(0.005);
       for (const bg of [255, 235]) {
-        const grey = oklab(blend(NO_VALUE_COLOR, SNOW_GRID_OPACITY, bg));
+        // as the map draws it: the pixel's own alpha times the raster's opacity
+        const grey = oklab(blend(color, (SNOW_GRID_OPACITY * alpha) / 255, bg));
         for (const c of layerColors(layer).filter(Boolean)) {
           const cls = oklab(blend(c, SNOW_GRID_OPACITY, bg));
           expect(dist(grey, cls), `${layer} ${c} on ${bg}`).toBeGreaterThan(0.08);
         }
         // and clearly not "nothing drawn" (the white map)
-        expect(dist(grey, oklab(blend('#ffffff', 1, bg))), `white ${bg}`).toBeGreaterThan(0.15);
+        expect(dist(grey, oklab(blend('#ffffff', 1, bg))), `${layer} white ${bg}`).toBeGreaterThan(0.15);
       }
     }
+    // the swatch is that grey over white
+    expect(noValueSwatch('past24')).toBe(blend(NEW_SNOW_NO_VALUE_COLOR, (SNOW_GRID_OPACITY * NEW_SNOW_NO_VALUE_ALPHA) / 255, 255));
+  });
+});
+
+// ─────────────── the smooth 4× image ───────────────
+
+describe('the smooth image (4× per side, values blended, then classed)', () => {
+  /** The image pixel (X, Y)'s centre as lon/lat (Web Mercator, like the image source). */
+  const pixelCenter = (g: SnowMapGrid, k: number, X: number, Y: number): [number, number] => {
+    const [w, s, e, n] = g.bbox;
+    const x = mercX(w) + ((X + 0.5) / (g.w * k)) * (mercX(e) - mercX(w));
+    const y = mercY(n) - ((Y + 0.5) / (g.h * k)) * (mercY(n) - mercY(s));
+    return [lonOfX(x), latOfY(y)];
+  };
+  /** What the image pixel must be for a smoothValue: class colour, the layer's grey, or nothing. */
+  const expected = (g: SnowMapGrid, v: ReturnType<typeof smoothValue>): number[] => {
+    if (!v) return [0, 0, 0, 0];
+    if (v.missing) {
+      const { color, alpha } = noValuePixel(g.layer);
+      return [...rgb(color), alpha];
+    }
+    const c = cmColor(g.layer, Math.round(v.cm!));
+    return c ? [...rgb(c), 255] : [0, 0, 0, 0];
+  };
+  // 7 × 5 cells: values, no data (255) and no value (254) mixed, some at the cap (253)
+  const BYTES = [
+    255, 255, 3, 40, 41, 255, 255,
+    255, 12, 25, 254, 90, 120, 255,
+    0, 1, 254, 254, 253, 200, 60,
+    255, 7, 30, 75, 100, 253, 255,
+    255, 255, 255, 50, 255, 255, 255,
+  ];
+  const grids = [
+    makeGrid('depth', BYTES, { w: 7, h: 5, noValue: 254 }),
+    makeGrid('past24', BYTES, { w: 7, h: 5, noValue: 254 }),
+    makeGrid('next48', BYTES, { w: 7, h: 5 }), // an older response: 254 is a value
+  ];
+
+  it('(1) draws every pixel in the class of its smoothValue, and the tap card reads that same value there', () => {
+    for (const g of grids) {
+      const k = gridUpsample(g);
+      expect(k).toBe(GRID_UPSAMPLE);
+      const W = g.w * k;
+      const px = gridRgba(g);
+      expect(px).toHaveLength(W * g.h * k * 4);
+      for (let Y = 0; Y < g.h * k; Y++)
+        for (let X = 0; X < W; X++) {
+          const v = smoothValue(g, X, Y, k);
+          const what = `${g.layer} pixel ${X},${Y}`;
+          expect([...px.slice((Y * W + X) * 4, (Y * W + X) * 4 + 4)], what).toEqual(expected(g, v));
+          const tap = gridValueAt(g, ...pixelCenter(g, k, X, Y));
+          expect(tap, what).not.toBeNull();
+          if (v) expect(tap, what).toEqual(v);
+          // nothing drawn (outside Switzerland): the tap card has nothing either
+          else expect(tap, what).toMatchObject({ col: Math.floor(X / k), row: Math.floor(Y / k), cm: null, missing: false });
+          // the card's swatch is the class the finger is on
+          if (v?.cm != null && v.cm >= 0.5) expect(cmColor(g.layer, tap!.cm!)).toBe(cmColor(g.layer, Math.round(v.cm)));
+        }
+    }
+  });
+
+  it('(2) never leaves the range of the cells it blends, never blends in a no-data or no-value cell', () => {
+    for (const g of grids) {
+      const k = gridUpsample(g);
+      const nv = gridNoValue(g);
+      const maxByte = gridMaxByte(g);
+      for (let Y = 0; Y < g.h * k; Y++)
+        for (let X = 0; X < g.w * k; X++) {
+          const v = smoothValue(g, X, Y, k);
+          if (!v || v.cm == null) continue;
+          // the spec's 2×2 cells, independently: inside the grid, holding a value, weight > 0
+          const u = (X + 0.5) / k - 0.5;
+          const t = (Y + 0.5) / k - 0.5;
+          let num = 0;
+          let den = 0;
+          const used: number[] = [];
+          for (const j of [Math.floor(t), Math.floor(t) + 1])
+            for (const i of [Math.floor(u), Math.floor(u) + 1]) {
+              if (i < 0 || j < 0 || i >= g.w || j >= g.h) continue;
+              const b = BYTES[j * g.w + i];
+              const wt = (1 - Math.abs(u - i)) * (1 - Math.abs(t - j));
+              if (b === 255 || b === nv || !(wt > 0)) continue;
+              used.push(b);
+              num += wt * b;
+              den += wt;
+            }
+          const what = `${g.layer} pixel ${X},${Y}`;
+          expect(used.length, what).toBeGreaterThan(0);
+          expect(v.cm, what).toBeCloseTo((num / den) * g.unitCm, 9);
+          expect(v.cm / g.unitCm, what).toBeGreaterThanOrEqual(Math.min(...used));
+          expect(v.cm / g.unitCm, what).toBeLessThanOrEqual(Math.max(...used));
+          expect(v.capped, what).toBe(used.includes(maxByte));
+          // col / row are the own cell
+          expect([v.col, v.row], what).toEqual([Math.floor(X / k), Math.floor(Y / k)]);
+        }
+    }
+    // a no-value cell (254) next to small values: never mixed in (it would read as ~250 cm)
+    const g = makeGrid('past24', [2, 254, 2, 255, 254, 2, 2, 255, 2, 2, 2, 255], { noValue: 254 });
+    for (let Y = 0; Y < 12; Y++)
+      for (let X = 0; X < 16; X++) {
+        const v = smoothValue(g, X, Y, 4);
+        if (v?.cm != null) expect(v.cm, `${X},${Y}`).toBe(2);
+      }
+  });
+
+  it('(3) is transparent exactly where the own cell has no data, grey exactly where it has no value', () => {
+    for (const g of grids.filter((x) => gridNoValue(x) != null)) {
+      const k = gridUpsample(g);
+      const W = g.w * k;
+      const px = gridRgba(g);
+      const { color, alpha } = noValuePixel(g.layer);
+      const grey = [...rgb(color), alpha].join(',');
+      for (let Y = 0; Y < g.h * k; Y++)
+        for (let X = 0; X < W; X++) {
+          const own = BYTES[Math.floor(Y / k) * g.w + Math.floor(X / k)];
+          const p = px.slice((Y * W + X) * 4, (Y * W + X) * 4 + 4);
+          const what = `${g.layer} pixel ${X},${Y} (own ${own})`;
+          expect(p.join(',') === grey, what).toBe(own === 254);
+          // the only value under 1 cm here is the cell of 0 (its neighbours blend it up near its edges)
+          if (own !== 0) expect(p[3] === 0, what).toBe(own === 255);
+          if (own === 255) expect(smoothValue(g, X, Y, k), what).toBeNull();
+        }
+    }
+  });
+
+  it('(4) keeps a uniform grid uniform', () => {
+    for (const [layer, b] of [
+      ['depth', 37],
+      ['past24', 12],
+      ['next24', 80],
+    ] as const) {
+      const g = makeGrid(layer, new Array(12).fill(b));
+      const k = gridUpsample(g);
+      const px = gridRgba(g);
+      const want = [...rgb(cmColor(layer, b * g.unitCm)!), 255].join(',');
+      for (let i = 0; i < px.length; i += 4) expect(px.slice(i, i + 4).join(','), `${layer} ${i / 4}`).toBe(want);
+      for (let Y = 0; Y < g.h * k; Y++)
+        for (let X = 0; X < g.w * k; X++) expect(smoothValue(g, X, Y, k)?.cm, `${X},${Y}`).toBe(b * g.unitCm);
+    }
+  });
+
+  it('(5) keeps the image within 4096 px per side', () => {
+    expect(gridUpsample({ w: 358, h: 234 })).toBe(4); // today's grid: 1432 × 936
+    expect(gridUpsample({ w: 1024, h: 600 })).toBe(4);
+    expect(gridUpsample({ w: 1500, h: 10 })).toBe(2);
+    expect(gridUpsample({ w: 2000, h: 1000 })).toBe(2);
+    expect(gridUpsample({ w: 10, h: 2000 })).toBe(2);
+    expect(gridUpsample({ w: 4096, h: 4096 })).toBe(1);
+    for (const w of [1, 100, 358, 1024, 1025, 2000, 2049, 4096]) expect(w * gridUpsample({ w, h: 1 }), `w ${w}`).toBeLessThanOrEqual(4096);
+    const wide = makeGrid('past24', new Array(2000 * 2).fill(5), { w: 2000, h: 2 });
+    expect(gridRgba(wide)).toHaveLength(4000 * 4 * 4);
+  });
+
+  it('is outside the image only off its edges', () => {
+    const g = grids[0];
+    expect(smoothValue(g, -1, 0, 4)).toBeNull();
+    expect(smoothValue(g, 0, g.h * 4, 4)).toBeNull();
+    expect(smoothValue(g, g.w * 4, 0, 4)).toBeNull();
+    expect(smoothValue(g, 0.5, 0, 4)).toBeNull();
+    // the cap: a blend with a capped cell is "this or more"
+    const capped = makeGrid('past24', [253, 200, 255, 255, ...new Array(8).fill(255)], { noValue: 254 });
+    const v = smoothValue(capped, 4, 1, 4)!; // the 200 cell's left edge, next to the 253 one
+    expect(v.col).toBe(1);
+    expect(v.capped).toBe(true);
+    expect(v.cm).toBeGreaterThan(200);
+    expect(v.cm).toBeLessThan(253);
   });
 });

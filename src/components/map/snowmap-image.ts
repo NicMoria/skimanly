@@ -1,15 +1,16 @@
 import type { SnowMapGrid, SnowMapLayerId } from '@/lib/types';
-import { NEW_SNOW_COLORS, NEW_SNOW_ZERO, SNOW_DEPTH_COLORS, SNOW_NO_DATA } from './colors';
-import { newSnowClass, snowDepthClass, type StationPalette } from './snow-layer';
+import { NEW_SNOW_COLORS, SNOW_DEPTH_COLORS } from './colors';
+import { newSnowClass, snowDepthClass } from './snow-layer';
 
 /**
- * The snow map grid (GET /api/snowmap, SnowMapGrid) in the browser: base64 → bytes → colour class per pixel → RGBA →
- * PNG data URL for MapLibre's image source, and the value under a lon/lat for the tap card. Everything here is pure
- * except gridImageUrl (needs a canvas). Display only: nothing here ever feeds a verdict.
+ * The snow map grid (GET /api/snowmap, SnowMapGrid) in the browser: base64 → bytes → a smooth image GRID_UPSAMPLE times
+ * finer per side (values blended between neighbouring cells, then classed per image pixel) → RGBA → PNG data URL for
+ * MapLibre's image source, and the value under a lon/lat for the tap card (the value of the image pixel drawn there).
+ * Everything here is pure except gridImageUrl (needs a canvas). Display only: nothing here ever feeds a verdict.
  *
- * Geometry: the grid is Web Mercator with square pixels; `bbox` [west, south, east, north] (degrees) are the outer
- * corners of the pixels, row 0 is the north edge, column 0 the west edge. A lon/lat maps to the pixel whose square
- * holds it: [west, east) × (south, north].
+ * Geometry: the grid is Web Mercator with square pixels ("cells", ~1.45 km); `bbox` [west, south, east, north]
+ * (degrees) are the outer corners of the cells, row 0 is the north edge, column 0 the west edge. A lon/lat maps to the
+ * cell whose square holds it: [west, east) × (south, north].
  */
 
 /** The "no data" byte (outside Switzerland): never drawn, no value, a tap there opens nothing. */
@@ -23,12 +24,21 @@ export const GRID_NO_DATA = 255;
 export const SNOW_GRID_OPACITY = 0.7;
 
 /**
- * Colour of a pixel inside Switzerland without a value (SnowMapGrid.noValue: SLF has no numbers for the region and
- * days, or no model value): a solid neutral grey, drawn like the classes at the raster's opacity, so it never looks like
- * "under 1 cm" (no colour) or like a class (every class is blue, violet or teal). Solid, not a pattern: the grid's
- * pixels are ~1.45 km and linearly resampled, so a per-pixel hatch stops reading as one from zoom ~11.
+ * Colour of a cell inside Switzerland without a value (SnowMapGrid.noValue: SLF has no numbers for the region and
+ * days, or no model value) on the depth layer: a solid neutral grey, drawn like the classes at the raster's opacity, so
+ * it never looks like "under 1 cm" (no colour) or like a class (every class is blue, violet or teal). Solid, not a
+ * pattern: a per-pixel hatch stops reading as one once the image is resampled.
  */
 export const NO_VALUE_COLOR = '#7c7c7c';
+/**
+ * The same on the new-snow layers: a lighter grey (NEW_SNOW_NO_VALUE_ALPHA, effectively 0.55 at the raster's opacity,
+ * ≈ #bebebe on white), so a region without SLF numbers (often the whole Plateau) doesn't weigh on the map. Still
+ * clearly apart from every teal class and from white. Depth keeps the darker grey: a lighter one sits too close to the
+ * depth blues.
+ */
+export const NEW_SNOW_NO_VALUE_COLOR = '#888888';
+/** Pixel alpha (0–255) of NEW_SNOW_NO_VALUE_COLOR in the image. */
+export const NEW_SNOW_NO_VALUE_ALPHA = 200;
 
 function hexRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -46,8 +56,18 @@ export function overWhite(hex: string, alpha = SNOW_GRID_OPACITY): string {
   );
 }
 
-/** The legend's swatch of "no value" pixels: the grey as it looks on the map. */
-export const NO_VALUE_SWATCH = overWhite(NO_VALUE_COLOR);
+/** The grey a layer draws its no-value cells in: colour and pixel alpha (0–255, before the raster's opacity). */
+export function noValuePixel(layer: SnowMapLayerId): { color: string; alpha: number } {
+  return isNewSnowLayer(layer)
+    ? { color: NEW_SNOW_NO_VALUE_COLOR, alpha: NEW_SNOW_NO_VALUE_ALPHA }
+    : { color: NO_VALUE_COLOR, alpha: 255 };
+}
+
+/** The legend's swatch of a layer's no-value cells: the grey as it looks on the map (at the raster's opacity). */
+export function noValueSwatch(layer: SnowMapLayerId): string {
+  const { color, alpha } = noValuePixel(layer);
+  return overWhite(color, (SNOW_GRID_OPACITY * alpha) / 255);
+}
 
 /** A 1×1 transparent PNG: the image source's content until a grid is in (the style is built once). */
 export const EMPTY_IMAGE_URL =
@@ -130,18 +150,6 @@ export function layerSwatches(layer: SnowMapLayerId): readonly string[] {
   return hit;
 }
 
-/**
- * Station discs (fill) and slope-station rings (stroke) in the class colours as the raster shows them, so a disc matches
- * its own legend swatch: white / a grey ring at 0 cm (no colour on the raster either), grey without a current value.
- */
-export const STATION_FILL: StationPalette = {
-  noData: SNOW_NO_DATA.fill,
-  zero: NEW_SNOW_ZERO.fill,
-  depth: layerSwatches('depth'),
-  newSnow: layerSwatches('past24'),
-};
-export const STATION_RING: StationPalette = { ...STATION_FILL, noData: SNOW_NO_DATA.stroke, zero: NEW_SNOW_ZERO.ring };
-
 /** The colour `cm` is drawn in on a layer (the raster's, before its opacity), or null when it isn't drawn (< 1 cm). */
 export function cmColor(layer: SnowMapLayerId, cm: number): string | null {
   if (!Number.isFinite(cm)) return null;
@@ -160,29 +168,161 @@ export function gridByteColor(layer: SnowMapLayerId, byte: number, unitCm: numbe
   return cm == null ? null : cmColor(layer, cm);
 }
 
+// ─────────────── the smooth image ───────────────
+
 /**
- * RGBA pixels (w·h·4, row 0 = north) of the grid: opaque class colours; the no-value byte in NO_VALUE_COLOR; fully
- * transparent where nothing is drawn (outside Switzerland, under 1 cm).
+ * How many image pixels per grid cell and side the snow map is drawn with. One RGBA pixel per ~1.45 km cell, linearly
+ * resampled by MapLibre, blurs the class colours into in-between colours that are in no legend; 4× (values blended
+ * between neighbouring cells, then classed per image pixel) gives crisp class edges one image pixel wide.
+ */
+export const GRID_UPSAMPLE = 4;
+/** The largest image side drawn (a WebGL texture limit every phone supports). */
+const MAX_IMAGE_SIDE = 4096;
+
+/** Image pixels per cell and side for a grid: GRID_UPSAMPLE, less for a huge grid so no side passes 4096 px. */
+export function gridUpsample(grid: Pick<SnowMapGrid, 'w' | 'h'>): number {
+  return Math.max(1, Math.min(GRID_UPSAMPLE, Math.floor(MAX_IMAGE_SIDE / Math.max(grid.w, grid.h))));
+}
+
+/**
+ * Where image pixel P (of k per cell) sits between the cell centres along one axis: the lower cell `i0` and the
+ * weight `f` of the next one (the lower one weighs 1 − f). One formula for the image and the tap card.
+ */
+function axisAt(P: number, k: number): { i0: number; f: number } {
+  const t = (P + 0.5) / k - 0.5;
+  const i0 = Math.floor(t);
+  return { i0, f: t - i0 };
+}
+
+/**
+ * The blended value byte (not yet × unitCm) at one image pixel from the 2×2 cells around it: each cell inside the grid
+ * that holds a value (not 255, not the no-value byte) and has a weight > 0, weighted bilinearly; clamped to the
+ * smallest and largest of them, so it never leaves their range. NaN when none contributes (not for a pixel whose own
+ * cell holds a value: that cell always weighs ≥ 0.39). `capped` (when passed) is set to whether a contributing cell
+ * is at `maxByte`. No allocation: the image calls it 1.3 M times.
+ */
+function blendByte(
+  bytes: Uint8Array,
+  w: number,
+  h: number,
+  noValue: number,
+  i0: number,
+  fx: number,
+  j0: number,
+  fy: number,
+  maxByte: number,
+  capped?: { on: boolean },
+): number {
+  let num = 0;
+  let den = 0;
+  let lo = 256;
+  let hi = -1;
+  let cap = false;
+  for (let dj = 0; dj < 2; dj++) {
+    const j = j0 + dj;
+    const wy = dj ? fy : 1 - fy;
+    if (j < 0 || j >= h || !(wy > 0)) continue;
+    for (let di = 0; di < 2; di++) {
+      const i = i0 + di;
+      const wx = di ? fx : 1 - fx;
+      if (i < 0 || i >= w || !(wx > 0)) continue;
+      const b = bytes[j * w + i];
+      if (b === GRID_NO_DATA || b === noValue) continue;
+      const wt = wx * wy;
+      num += wt * b;
+      den += wt;
+      if (b < lo) lo = b;
+      if (b > hi) hi = b;
+      if (b === maxByte) cap = true;
+    }
+  }
+  if (capped) capped.on = cap;
+  if (!(den > 0)) return NaN;
+  const v = num / den;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * What the image shows at its pixel (X, Y), for an image of k pixels per cell and side ((w·k) × (h·k)), or null when
+ * nothing is drawn there because its own cell (⌊X/k⌋, ⌊Y/k⌋) is outside Switzerland (255) or outside the image.
+ *  - Own cell without a value (the no-value byte): { cm: null, missing: true } — drawn grey, never blended into.
+ *  - Else `cm` is blended from the 2×2 cells around the pixel that hold a value (bilinear weights), never outside
+ *    their range and never from a 255 or no-value cell; `capped` when one of them is at the largest byte (this much
+ *    "or more"). col / row are always the own cell (its height, region and SLF numbers are the card's).
+ */
+export function smoothValue(grid: SnowMapGrid, X: number, Y: number, k: number): GridValue | null {
+  const { w, h } = grid;
+  if (!(k >= 1) || !Number.isInteger(X) || !Number.isInteger(Y) || X < 0 || Y < 0 || X >= w * k || Y >= h * k) {
+    return null;
+  }
+  const bytes = gridBytes(grid);
+  const col = Math.floor(X / k);
+  const row = Math.floor(Y / k);
+  const own = bytes[row * w + col];
+  if (own === GRID_NO_DATA) return null;
+  const nv = gridNoValue(grid);
+  if (own === nv) return { col, row, cm: null, missing: true, capped: false };
+  const ax = axisAt(X, k);
+  const ay = axisAt(Y, k);
+  const capped = { on: false };
+  const b = blendByte(bytes, w, h, nv ?? -1, ax.i0, ax.f, ay.i0, ay.f, gridMaxByte(grid), capped);
+  if (!Number.isFinite(b)) return null; // unreachable: the own cell holds a value
+  return { col, row, cm: b * grid.unitCm, missing: false, capped: capped.on };
+}
+
+/** Packs r, g, b, a into one RGBA pixel of a Uint32Array view (byte order of this machine). */
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+function packRgba(r: number, g: number, b: number, a: number): number {
+  return LITTLE_ENDIAN ? ((a << 24) | (b << 16) | (g << 8) | r) >>> 0 : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+}
+
+/**
+ * RGBA pixels of the snow map image: (w·k) × (h·k) pixels (k = gridUpsample), row 0 = north, each pixel the class
+ * colour of smoothValue there (opaque); the layer's no-value grey (noValuePixel) where the own cell has no value;
+ * fully transparent where nothing is drawn (own cell outside Switzerland, or under 1 cm). Classed through a lookup on
+ * the rounded cm, so the colour is exactly the class of the value the tap card shows there.
  */
 export function gridRgba(grid: SnowMapGrid): Uint8ClampedArray {
   const bytes = gridBytes(grid);
-  const noValue = gridNoValue(grid);
-  // one lookup per possible byte value
-  const lut: ([number, number, number] | null)[] = [];
-  for (let v = 0; v < 256; v++) {
-    const c = gridByteColor(grid.layer, v, grid.unitCm, noValue);
-    lut.push(c ? hexRgb(c) : null);
+  const { w, h, layer, unitCm } = grid;
+  const k = gridUpsample(grid);
+  const W = w * k;
+  const H = h * k;
+  const nv = gridNoValue(grid) ?? -1;
+  const maxByte = gridMaxByte(grid);
+  const out = new Uint8ClampedArray(W * H * 4);
+  const px = new Uint32Array(out.buffer);
+  // rounded cm → packed colour (0 = transparent: class 0)
+  const colors = layerColors(layer).map((c) => (c ? packRgba(...hexRgb(c), 255) : 0));
+  const maxCm = Math.round(254 * unitCm);
+  const lut = new Uint32Array(Number.isFinite(maxCm) && maxCm >= 0 && maxCm < 1 << 20 ? maxCm + 1 : 0);
+  for (let cm = 0; cm < lut.length; cm++) lut[cm] = colors[gridClass(layer, cm)] ?? 0;
+  const grey = noValuePixel(layer);
+  const greyPx = packRgba(...hexRgb(grey.color), grey.alpha);
+  // per column: the cell to the left of the pixel centre and the weight of the next (the same for every row)
+  const ix = new Int32Array(W);
+  const fxs = new Float64Array(W);
+  for (let X = 0; X < W; X++) {
+    const a = axisAt(X, k);
+    ix[X] = a.i0;
+    fxs[X] = a.f;
   }
-  if (noValue != null) lut[noValue] = hexRgb(NO_VALUE_COLOR);
-  const out = new Uint8ClampedArray(bytes.length * 4);
-  for (let i = 0; i < bytes.length; i++) {
-    const c = lut[bytes[i]];
-    if (!c) continue;
-    const o = i * 4;
-    out[o] = c[0];
-    out[o + 1] = c[1];
-    out[o + 2] = c[2];
-    out[o + 3] = 255;
+  for (let Y = 0; Y < H; Y++) {
+    const ay = axisAt(Y, k);
+    const ownRow = Math.floor(Y / k) * w;
+    const line = Y * W;
+    for (let X = 0; X < W; X++) {
+      const own = bytes[ownRow + Math.floor(X / k)];
+      if (own === GRID_NO_DATA) continue;
+      if (own === nv) {
+        px[line + X] = greyPx;
+        continue;
+      }
+      const b = blendByte(bytes, w, h, nv, ix[X], fxs[X], ay.i0, ay.f, maxByte);
+      if (!Number.isFinite(b)) continue;
+      const cm = Math.round(b * unitCm);
+      px[line + X] = cm >= 0 && cm < lut.length ? lut[cm] : colors[gridClass(layer, cm)] ?? 0;
+    }
   }
   return out;
 }
@@ -190,8 +330,8 @@ export function gridRgba(grid: SnowMapGrid): Uint8ClampedArray {
 const urlOf = new WeakMap<SnowMapGrid, string>();
 
 /**
- * PNG data URL of the grid (browser only: draws into a canvas), made once per grid object. null without a canvas or
- * when the grid's values don't decode.
+ * PNG data URL of the snow map image ((w·k) × (h·k), gridRgba; browser only: draws into a canvas), made once per grid
+ * object. null without a canvas or when the grid's values don't decode.
  */
 export function gridImageUrl(grid: SnowMapGrid): string | null {
   const hit = urlOf.get(grid);
@@ -199,13 +339,18 @@ export function gridImageUrl(grid: SnowMapGrid): string | null {
   if (typeof document === 'undefined') return null;
   try {
     const rgba = gridRgba(grid);
+    const k = gridUpsample(grid);
+    const W = grid.w * k;
+    const H = grid.h * k;
     const canvas = document.createElement('canvas');
-    canvas.width = grid.w;
-    canvas.height = grid.h;
+    canvas.width = W;
+    canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, grid.w, grid.h), 0, 0);
+    ctx.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, W, H), 0, 0);
     const url = canvas.toDataURL('image/png');
+    // the canvas's memory goes at once, not when it is collected
+    canvas.width = canvas.height = 0;
     urlOf.set(grid, url);
     return url;
   } catch (e) {
@@ -236,12 +381,11 @@ export const mercY = (lat: number): number => R * Math.log(Math.tan(Math.PI / 4 
 export const lonOfX = (x: number): number => x / R / D2R;
 export const latOfY = (y: number): number => (2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) / D2R;
 
-/** The pixel (col, row) whose square holds lon/lat, or null outside the grid. */
-export function gridCell(
-  grid: Pick<SnowMapGrid, 'bbox' | 'w' | 'h'>,
-  lon: number,
-  lat: number,
-): { col: number; row: number } | null {
+/**
+ * Where lon/lat lies across the grid: fx from the west edge, fy from the north edge (0 ≤ f < 1, Mercator), or null
+ * outside the grid or for a bad point.
+ */
+function gridFraction(grid: Pick<SnowMapGrid, 'bbox'>, lon: number, lat: number): { fx: number; fy: number } | null {
   if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) >= 85) return null;
   const [w, s, e, n] = grid.bbox;
   const x0 = mercX(w);
@@ -250,9 +394,19 @@ export function gridCell(
   const y1 = mercY(s);
   const fx = (mercX(lon) - x0) / (x1 - x0);
   const fy = (y0 - mercY(lat)) / (y0 - y1);
-  if (!(fx >= 0 && fx < 1 && fy >= 0 && fy < 1)) return null;
-  const col = Math.min(grid.w - 1, Math.floor(fx * grid.w));
-  const row = Math.min(grid.h - 1, Math.floor(fy * grid.h));
+  return fx >= 0 && fx < 1 && fy >= 0 && fy < 1 ? { fx, fy } : null;
+}
+
+/** The pixel (col, row) whose square holds lon/lat, or null outside the grid. */
+export function gridCell(
+  grid: Pick<SnowMapGrid, 'bbox' | 'w' | 'h'>,
+  lon: number,
+  lat: number,
+): { col: number; row: number } | null {
+  const f = gridFraction(grid, lon, lat);
+  if (!f) return null;
+  const col = Math.min(grid.w - 1, Math.floor(f.fx * grid.w));
+  const row = Math.min(grid.h - 1, Math.floor(f.fy * grid.h));
   return { col, row };
 }
 
@@ -276,15 +430,16 @@ export function cellCenter(grid: Pick<SnowMapGrid, 'bbox' | 'w' | 'h'>, col: num
   return [lonOfX((mercX(w) + mercX(e)) / 2), latOfY((mercY(s) + mercY(n)) / 2)];
 }
 
-/** What the grid says at one pixel. */
+/** What the snow map says at one point (one pixel of its image). */
 export interface GridValue {
+  /** The grid cell under the point. */
   col: number;
   row: number;
-  /** Centimetres, null where there is none (outside Switzerland, or `missing`). */
+  /** Centimetres as drawn there (blended between neighbouring cells), null where there is none (outside Switzerland, or `missing`). */
   cm: number | null;
   /** Inside Switzerland but no value (the no-value byte: grey on the map). */
   missing: boolean;
-  /** At the largest value byte: `cm` or more. */
+  /** A cell it is blended from is at the largest value byte: `cm` or more. */
   capped: boolean;
 }
 
@@ -306,18 +461,19 @@ export function gridHasMissing(grid: SnowMapGrid): boolean {
 }
 
 /**
- * The grid's value under lon/lat: null outside the grid, else its pixel, centimetres, and whether it is a pixel
- * inside Switzerland without a value or a capped value. Throws only if the grid's values don't decode.
+ * The snow map's value under lon/lat: what the image draws there (smoothValue of the image pixel under the point), so
+ * the tap card's number and swatch are the class the finger is on. null only outside the grid; on a cell outside
+ * Switzerland (255) { cm: null, missing: false }; on a cell without a value { cm: null, missing: true }. col / row
+ * are the cell under the point. Throws only if the grid's values don't decode.
  */
 export function gridValueAt(grid: SnowMapGrid, lon: number, lat: number): GridValue | null {
-  const cell = gridCell(grid, lon, lat);
-  if (!cell) return null;
-  const byte = gridBytes(grid)[cell.row * grid.w + cell.col];
-  const nv = gridNoValue(grid);
-  return {
-    ...cell,
-    cm: gridCm(byte, grid.unitCm, nv),
-    missing: nv != null && byte === nv,
-    capped: byte === gridMaxByte(grid),
-  };
+  const f = gridFraction(grid, lon, lat);
+  if (!f) return null;
+  const k = gridUpsample(grid);
+  const X = Math.min(grid.w * k - 1, Math.floor(f.fx * grid.w * k));
+  const Y = Math.min(grid.h * k - 1, Math.floor(f.fy * grid.h * k));
+  const v = smoothValue(grid, X, Y, k);
+  if (v) return v;
+  // nothing drawn: outside Switzerland (smoothValue is null only for a 255 cell inside the image)
+  return { col: Math.floor(X / k), row: Math.floor(Y / k), cm: null, missing: false, capped: false };
 }

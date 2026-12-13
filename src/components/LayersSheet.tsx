@@ -50,7 +50,7 @@ const OVERLAYS: Record<keyof MapOverlays, Overlay> = {
           ))}
         </span>
         <span className="flex flex-1">
-          {NEW_SNOW_COLORS.slice(1).map((c) => (
+          {NEW_SNOW_COLORS.map((c) => (
             <span key={c} className="flex-1" style={{ background: c }} />
           ))}
         </span>

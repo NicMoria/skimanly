@@ -76,7 +76,8 @@ function depthModelOnly(grid: Pick<SnowMapGrid, 'layer' | 'source'>): boolean {
  * corrected by stations · …" without the correction, "Model, MeteoSwiss · …" from an older server), "SLF, per region ·
  * Thu 17:00 – Sat 17:00 · partly forecast", "Forecast, MeteoSwiss ICON · Sat 16:00 – Sun 16:00". The model-only wording
  * is true whatever the reason (the stations didn't load on the server, or their readings were over 6 h old while the
- * map's discs still show them, up to 36 h): it never says the stations didn't load next to discs that did.
+ * spot card's station row still shows them, up to 36 h): it never says the stations didn't load next to a station
+ * reading that did.
  */
 export function snowGridTimeText(
   grid: Pick<SnowMapGrid, 'layer' | 'source' | 'from' | 'to' | 'partForecast' | 'stations'>,
@@ -124,22 +125,27 @@ export function snowGridStatusText(status: 'loading' | 'ok' | 'error' | undefine
   return status === 'error' ? 'Snow map didn’t load.' : 'Loading snow map…';
 }
 
+/** The legend's pointer to the measurements (the spot card's station row, depth and last 24 h). */
+export const TAP_FOR_MEASUREMENT = 'Tap the map for the nearest measurement.';
+
 /**
  * The legend's caveat for a layer (one line). Depth: SLF's stations correct the model near them (in distance and
- * height), but the estimate can still be well off even at a station's own pixel (12 Dec 2026: ~22 of ~126 stations
- * off by more than 30 cm, thin sites overstated most, e.g. 7 cm measured and ~66 cm mapped), so it never suggests
- * the spot next to a disc is trustworthy: the discs are the measurements. With `grid` a depth grid that is the model
- * alone (no station correction, or an older server), it says the model can differ a lot from the stations. "No colour"
- * is only ever "under 1 cm": pixels without a value are solid grey (snowNoValueText).
+ * height), but the estimate can still be well off even at a station's own cell (12 Dec 2026: ~22 of ~126 stations
+ * off by more than 30 cm, thin sites overstated most, e.g. 7 cm measured and ~66 cm mapped), so it never suggests a
+ * spot next to a station is trustworthy, and points to the measurements: a tap shows the nearest station's (depth and
+ * last 24 h). With `grid` a depth grid that is the model alone (no station correction, or an older server), it says
+ * the model can differ a lot from the stations. "No colour" is only ever "under 1 cm": cells without a value are solid
+ * grey (snowNoValueText).
  */
 export function snowLayerCaveat(layer: SnowMapLayerId, grid?: Pick<SnowMapGrid, 'layer' | 'source'> | null): string {
   const base = 'Estimates. Snow varies a lot over short distances.';
   if (layer === 'depth') {
     const modelOnly = grid?.layer === 'depth' && depthModelOnly(grid);
     return modelOnly
-      ? `${base} Model only: it can differ a lot from the stations. No colour: under 1 cm.`
-      : 'Estimates. It can be well off, even next to a station; the discs are the measurements. No colour: under 1 cm.';
+      ? `${base} Model only: it can differ a lot from the stations. ${TAP_FOR_MEASUREMENT} No colour: under 1 cm.`
+      : `Estimates: can be well off, even next to a station. ${TAP_FOR_MEASUREMENT} No colour: under 1 cm.`;
   }
+  if (layer === 'past24') return `${base} ${TAP_FOR_MEASUREMENT} No colour: under 1 cm.`;
   if (isForecastLayer(layer)) return `${base} 1 mm of water ≈ 1 cm of snow. No colour: under 1 cm.`;
   return `${base} No colour: under 1 cm.`;
 }
@@ -151,7 +157,7 @@ export function snowNoValueText(layer: SnowMapLayerId): string {
 
 // ─────────────── tap card ───────────────
 
-/** What the tap card shows for a spot on the snow map. */
+/** What the tap card shows for a spot on the snow map (the nearest station's row goes under it: SnowMapPanel). */
 export interface SnowSpot {
   layer: SnowMapLayerId;
   /** 'loading': the layer's grid isn't in yet; 'none': no data at this spot. */
@@ -175,13 +181,18 @@ export interface SnowSpot {
   to?: string;
 }
 
-/** The card's big number: "≈ 35 cm", "253 cm or more" (at the cap), "Under 1 cm", or why there is none. */
+/**
+ * The card's big number: "≈ 35 cm", "253 cm or more" (at the cap), "Under 1 cm", or why there is none. Rounded the way
+ * the image and the classes round it (gridRgba, stepClass), so a blended 0.5–0.99 cm, drawn in the first class's
+ * colour, reads "≈ 1 cm" next to that swatch, never "Under 1 cm".
+ */
 export function snowSpotValue(spot: Pick<SnowSpot, 'state' | 'cm' | 'capped'>): string {
   if (spot.state === 'loading') return 'Loading…';
   if (spot.state === 'none' || spot.cm == null || !Number.isFinite(spot.cm)) return 'No data here';
-  if (spot.capped) return `${Math.round(spot.cm)} cm or more`;
-  if (spot.cm < 1) return 'Under 1 cm';
-  return `≈ ${Math.round(spot.cm)} cm`;
+  const cm = Math.round(spot.cm);
+  if (spot.capped) return `${cm} cm or more`;
+  if (cm < 1) return 'Under 1 cm';
+  return `≈ ${cm} cm`;
 }
 
 /** "SLF for Davos: 29 cm at 1500 m, 41 cm at 2500 m" (null without numbers). */
@@ -223,7 +234,7 @@ export function snowSpotLines(spot: SnowSpot): string[] {
     lines.push('No model value here.');
   } else if (spot.layer === 'depth') {
     if (spot.source === DEPTH_BLENDED) {
-      lines.push('Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from the station readings (discs).');
+      lines.push('Estimate from SLF stations and the MeteoSwiss model (~1.5 km). It can differ a lot from what a station measures.');
     } else if (spot.stations === 0) {
       lines.push('Model only (MeteoSwiss, ~1.5 km), not corrected by stations. It can differ a lot from them.');
     } else {

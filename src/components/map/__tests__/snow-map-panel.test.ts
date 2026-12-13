@@ -1,7 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { STATION_MAX_AGE_H } from '@/lib/conditions';
 import type { MapOverlays, SnowStation } from '@/lib/types';
 
 // Modal portals into document.body (null on the server): render its content inline.
@@ -11,16 +10,14 @@ vi.mock('../../Modal', () => ({
 }));
 
 import LayersSheet, { METEOSWISS_URL } from '../../LayersSheet';
-import { stationColor } from '../snow-layer';
-import { STATION_FILL, layerSwatches } from '../snowmap-image';
+import { NEW_SNOW_COLORS } from '../colors';
+import { nearestStation } from '../snow-layer';
+import { layerSwatches, overWhite } from '../snowmap-image';
 import SnowMapPanel, {
   SLF_SNOW_MAP_URL,
-  StationCard,
-  dailyNotice,
+  SnowSpotCard,
   foldForTour,
-  oldDailyText,
   popupInFront,
-  snowSourceText,
   type LegendFold,
   type SnowMapPanelProps,
 } from '../SnowMapPanel';
@@ -48,69 +45,48 @@ const st = (code: string, extra: Partial<SnowStation> = {}): SnowStation => ({
 const panel = (p: Partial<SnowMapPanelProps> = {}) =>
   renderToStaticMarkup(
     createElement(SnowMapPanel, {
-      stations: [st('A')],
       now: NOW,
       dailyCurrent: true,
-      dailyLastDate: '2026-12-10',
-      selected: null,
-      onCloseStation: () => undefined,
       ...p,
     }),
   );
 
-const card = (s: SnowStation, dailyCurrent = true, dailyLastDate: string | null = '2026-12-10') =>
-  renderToStaticMarkup(createElement(StationCard, { station: s, now: NOW, dailyCurrent, dailyLastDate, onClose: () => undefined }));
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('snow depth legend', () => {
-  it('shows the classes, the source with its age and a link to SLF’s snow map', () => {
+  it('shows the classes, the caveat and a link to SLF’s snow map', () => {
     const html = panel();
     expect(html).toContain('Snow depth (cm)');
     for (const label of ['1', '25', '50', '100', '150', '200+']) expect(html).toContain(`>${label}<`);
     expect(html).not.toContain('>0<'); // under 1 cm has no colour on the map: no "0" swatch
-    expect(html).toContain('No current measurement');
-    expect(html).toContain('SLF stations, 25 min ago');
     expect(html).toContain(`href="${SLF_SNOW_MAP_URL}"`);
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('SLF snow map');
-    expect(html).toContain('Estimates. It can be well off, even next to a station; the discs are the measurements.');
+    expect(html).toContain('Estimates: can be well off, even next to a station. Tap the map for the nearest measurement.');
   });
 
-  it('says why there is nothing to show', () => {
-    expect(snowSourceText([], NOW, null, 'loading')).toBe('Loading SLF stations…');
-    expect(snowSourceText([], NOW, null, 'error')).toBe('SLF stations didn’t load.');
-    expect(snowSourceText([], NOW)).toBe('No SLF station data right now.');
-    expect(snowSourceText([st('A', { time: null })], NOW, ago(2))).toBe('SLF stations, updated 2 h ago');
-    expect(panel({ stations: [], status: 'error', onRetry: () => undefined })).toContain('Try again');
-  });
-
-  it('says when SLF’s new-snow data is out of date', () => {
-    expect(panel({ dailyLastDate: '2026-12-07', dailyCurrent: false })).toContain(
-      'SLF’s new-snow data is out of date: +N is the measured change only.',
-    );
-    expect(panel()).not.toContain('out of date');
-  });
-
-  it('says when SLF’s new-snow data didn’t load (the daily feed is down), not only when it is old', () => {
-    // TourMap passes dailyLastDate null when the report has no dailyDates (or SkitourApp doesn't pass them)
-    for (const p of [{ dailyLastDate: null }, { dailyLastDate: undefined }]) {
-      const html = panel({ ...p, dailyCurrent: false });
-      expect(html).toContain('SLF’s new-snow data didn’t load: +N is the measured change only.');
-      expect(html).not.toContain('out of date');
+  it('has no station rows, notices or footer line (stations are not drawn)', () => {
+    for (const p of [{}, { dailyCurrent: false }, { tour: 'st-1', dailyCurrent: false }] as Partial<SnowMapPanelProps>[]) {
+      const t = text(panel(p));
+      for (const gone of [
+        'No current measurement',
+        'Ring: on a slope',
+        'SLF stations,',
+        'Loading SLF stations',
+        'out of date',
+        'didn’t load: +N',
+        'measured only',
+        '+N',
+        'Try again: stations',
+      ]) {
+        expect(t, gone).not.toContain(gone);
+      }
     }
-    expect(dailyNotice([st('A')], false, null)).toMatch(/didn’t load/);
-    expect(dailyNotice([st('A')], true, null)).toBeNull();
-    // no stations: nothing to qualify (the source line says why)
-    expect(dailyNotice([], false, null)).toBeNull();
-  });
-
-  it('marks slope stations in the legend', () => {
-    expect(text(panel())).toContain('Ring: on a slope, less representative');
   });
 
   it('can shrink and scroll above a low sheet: the body scrolls, the header stays', () => {
-    const html = panel({ dailyCurrent: false, dailyLastDate: '2026-12-07' });
+    const html = panel({ dailyCurrent: false });
     const section = /<section aria-label="Snow map legend" class="([^"]*)"/.exec(html)?.[1] ?? '';
     expect(section.split(' ')).toEqual(expect.arrayContaining(['flex', 'min-h-0', 'flex-col']));
     expect(section.split(' ')).not.toContain('shrink-0');
@@ -127,13 +103,6 @@ describe('snow depth legend', () => {
     expect(panel({ tour: null })).toContain('Snow depth (cm)');
   });
 
-  it('folded, it still says when "+N" is only the measured change', () => {
-    expect(panel({ tour: 'st-1' })).not.toContain('measured only');
-    const off = panel({ tour: 'st-1', dailyCurrent: false, dailyLastDate: null });
-    expect(off).toContain('+N measured only');
-    expect(off).toContain('didn’t load: +N is the measured change only.');
-  });
-
   it('fold state: a tour folds it, tapping opens it, another tour folds it again, closing restores it', () => {
     const start: LegendFold = { open: true, tour: null, openBefore: true };
     const a = foldForTour(start, 'st-1');
@@ -146,72 +115,32 @@ describe('snow depth legend', () => {
     // folded by hand before: stays folded after the tour closes
     const byHand = foldForTour(foldForTour({ open: false, tour: null, openBefore: true }, 'st-1'), null);
     expect(byHand.open).toBe(false);
+    // started folded (a phone): closing a tour leaves it folded
+    expect(foldForTour(foldForTour({ open: false, tour: null, openBefore: false }, 'st-1'), null).open).toBe(false);
   });
 
-  it('folds to its title while a station card is open', () => {
-    const html = panel({ selected: st('A') });
+  it('folds to its title while a spot card is open, the card naming the nearest station', () => {
+    const spotStation = nearestStation([st('A')], 8, 46.5, 'depth', NOW, true);
+    const html = panel({ spot: { layer: 'depth', state: 'ok', cm: 60 }, spotStation });
     expect(html).not.toContain('Snow depth (cm)');
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('Station A');
+    expect(text(html)).toContain('Nearest station · 52 cm');
+    expect(text(html)).toContain('Station A, 2450 m · under 0.1 km away · 25 min ago'); // a tap on it: never "0 km away"
   });
 
   it('keeps every control at least 44 px tall', () => {
-    const html = panel({ stations: [], status: 'error', onRetry: () => undefined });
+    const html = panel({ grid: null, gridStatus: 'error', onRetryGrid: () => undefined });
     const controls = html.match(/<(button|a)\b[^>]*>/g) ?? [];
     expect(controls.length).toBeGreaterThanOrEqual(3);
     for (const c of controls) expect(c, c).toMatch(/\bh-11\b/);
-    expect(card(st('A'))).toMatch(/<button[^>]*\bh-11 w-11\b/);
+    const card = renderToStaticMarkup(
+      createElement(SnowSpotCard, { spot: { layer: 'depth', state: 'ok', cm: 60 }, onClose: () => undefined }),
+    );
+    expect(card).toMatch(/<button[^>]*\bh-11 w-11\b/);
   });
 });
 
-describe('station card', () => {
-  it('shows name, elevation, depth, 24 h new snow and when SLF measured it', () => {
-    const html = card(st('A'));
-    expect(html).toContain('Station A');
-    expect(html).toContain('2450 m');
-    expect(html).toContain('52 cm');
-    expect(html).toContain('+23 cm');
-    expect(html).toContain('SLF, 25 min ago');
-    expect(html).not.toContain('Measured on a slope');
-    // the swatch is the disc's colour on the map (52 cm: class 3, as the raster and legend show it)
-    expect(html).toContain(`background:${stationColor(STATION_FILL, 0, 3)}`);
-    expect(stationColor(STATION_FILL, 0, 3)).toBe(layerSwatches('depth')[3]);
-  });
-
-  it('uses the measured change only when SLF’s daily data is out of date, and shows SLF’s old value with its date', () => {
-    const html = card(st('A', { hn: [0, 23] }), false, '2026-12-08');
-    const t = text(html);
-    expect(t).toContain('+3 cm');
-    expect(t).toContain('Measured change only');
-    // the tour page's station flags still count SLF's last value: the card shows it, dated, so the two agree
-    expect(t).toContain('SLF model, 24 h to 07:00 Tue 8 Dec: +23 cm');
-    expect(oldDailyText(st('A', { hn: [0, 23] }), true, '2026-12-08')).toBeNull();
-    expect(oldDailyText(st('A', { hn: [0, null] }), false, '2026-12-08')).toBeNull();
-    expect(oldDailyText(st('A', { hn: undefined }), false, null)).toBeNull();
-  });
-
-  it('says "Measured change only" when SLF’s daily data didn’t load', () => {
-    const t = text(card(st('A', { hn: undefined }), false, null));
-    expect(t).toContain('+3 cm');
-    expect(t).toContain('Measured change only');
-    expect(t).not.toContain('SLF model');
-    expect(text(card(st('A')))).not.toContain('Measured change only');
-  });
-
-  it('says when a station measures on a slope', () => {
-    expect(card(st('S', { type: 'SNOW_SLOPE' }))).toContain('Measured on a slope, less representative');
-  });
-
-  it('shows no values for an old measurement', () => {
-    const html = card(st('OLD', { hs: 150, time: ago(STATION_MAX_AGE_H + 12) }));
-    expect(html).toContain('Last measured 2 days ago: too old to show.');
-    expect(html).not.toContain('150 cm');
-    expect(html).not.toContain('+23');
-    expect(card(st('NT', { time: null }))).toContain('Measurement time unknown');
-  });
-});
-
-describe('Escape with a station card open', () => {
+describe('Escape with a snow card open', () => {
   /** A fake element: `closest(sel)` matches when one of `on` is in the selector list. */
   const el = (on: string[], parentHasCombobox = false) =>
     ({
@@ -260,6 +189,12 @@ describe('Map layers sheet', () => {
       }),
     );
   const html = sheet(true);
+
+  it('shows every new-snow class in its swatch row, from 1 cm (no white "0" swatch left from the station discs)', () => {
+    const on = sheet(true);
+    for (const c of NEW_SNOW_COLORS) expect(on.includes(c) || on.includes(overWhite(c)), c).toBe(true);
+    expect(layerSwatches('past24').slice(1)).toHaveLength(NEW_SNOW_COLORS.length);
+  });
 
   it('offers the snow map and credits SLF and MeteoSwiss for it', () => {
     expect(html).toContain('>Snow map<');

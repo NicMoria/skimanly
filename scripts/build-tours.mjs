@@ -8,7 +8,9 @@
  *   public/data/tours/{id}.json    TourDetail     (densified ~30 m track with terrain per sample; tours st-<fid> and
  *                                                  network sections sn-<fid>)
  *   public/data/tour-lines.json    TourLinesFile  (every tour and network section as one simplified map line, plus
- *                                                  the section entries; sections are never in the tour index)
+ *                                                  the section entries; sections are never in the tour index; a
+ *                                                  section's `r` (= its detail's `route`) and its detail's `joins` come
+ *                                                  from scripts/section-text.mjs)
  *   src/data/section-summits.json  { v, generatedAt, points: [lat, lon, el][] } — the top of every section entry in
  *                                                  tour-lines.json (server-only: /api/weather serves only known points)
  *   public/data/sections-search.json SectionSearchFile (the "Route near <summit>" sections of tour-lines.json, for
@@ -55,6 +57,7 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 import { buildLines, decodePolyline, sectionSearchFile, sectionSummitsFile } from './lines.mjs';
+import { MAX_JOINS, describeSections, sectionTextProblems } from './section-text.mjs';
 
 const require = createRequire(import.meta.url);
 const initSqlJs = require('sql.js');
@@ -2342,7 +2345,8 @@ async function build() {
     t.target = target;
   }
 
-  // sections: the same fields as a tour (public entry fields only, no f / rr) + x: 1; no SAC grade, time or link
+  // sections: the same fields as a tour (public entry fields only, no f / rr) + x: 1; no SAC grade, time or link; the
+  // route text (r = route) and the detail's joins are generated below from the geometry (scripts/section-text.mjs)
   const sectionIndex = [];
   const sectionDetails = [];
   for (const s of sections) {
@@ -2395,6 +2399,20 @@ async function build() {
       ri: riFinal,
       wz: s.wz,
       stations: s.stations,
+    });
+  }
+  // section texts: one line from the geometry (which described routes, SAC summits or start places its ends touch,
+  // heights, the nearest route) = entry r = detail route, and the tours it joins (detail joins, omitted when none).
+  // A --limit / --only run describes against its partial set of tours (it only writes to a scratch --out).
+  if (sectionIndex.length) {
+    const described = describeSections(
+      index.map((e, i) => ({ e, d: details[i] })),
+      sectionIndex.map((e, i) => ({ e, d: sectionDetails[i] })),
+    );
+    described.forEach(({ text, joins }, i) => {
+      sectionIndex[i].r = text;
+      sectionDetails[i].route = text;
+      if (joins.length) sectionDetails[i].joins = joins;
     });
   }
 
@@ -2662,6 +2680,7 @@ function validate(buildInfo) {
     const dp = detailProblems(t, d, idx.regions.length);
     problems.push(...dp);
     if (dp.some(malformed)) continue;
+    if ('joins' in d) problems.push(`${t.id}: joins on a tour (sections only)`);
     const L = d.lat.length;
     trackEnds.set(t.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
     if (JSON.stringify(regionRanges(d.ri, d.el)) !== JSON.stringify(t.rr)) problems.push(`${t.id}: rr does not match the track`);
@@ -2693,7 +2712,10 @@ function validate(buildInfo) {
     if (sids.has(s.id)) problems.push(`duplicate section id ${s.id}`);
     sids.add(s.id);
     if (!s.n) problems.push(`${s.id}: empty name`);
-    if (s.r !== '' || s.d !== '' || s.t !== '') problems.push(`${s.id}: a section has no route text, grade or time`);
+    // r: the generated line (scripts/section-text.mjs): non-empty, ≤ 120 characters, no denied word
+    if (typeof s.r !== 'string') problems.push(`${s.id}: route text is not a string`);
+    else for (const p of sectionTextProblems(s.r)) problems.push(`${s.id}: route text ${p}`);
+    if (s.d !== '' || s.t !== '') problems.push(`${s.id}: a section has no grade or time`);
     if (s.rg && !idx.regions.includes(s.rg)) problems.push(`${s.id}: rg ${s.rg} not in regions`);
     sectionMx[s.mx] = (sectionMx[s.mx] || 0) + 1;
     const d = readDetail(s.id);
@@ -2705,6 +2727,12 @@ function validate(buildInfo) {
     trackEnds.set(s.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
     if (s.rg && Array.isArray(d.ri) && !d.ri.includes(idx.regions.indexOf(s.rg))) problems.push(`${s.id}: summit region ${s.rg} not crossed by the track`);
     if (d.sacUrl !== '') problems.push(`${s.id}: section with a SAC link`);
+    // joins (optional, omitted when none): 1–3 distinct ids of index tours
+    if ('joins' in d) {
+      const j = d.joins;
+      if (!Array.isArray(j) || !j.length || j.length > MAX_JOINS || new Set(j).size !== j.length || j.some((id) => typeof id !== 'string' || !ids.has(id)))
+        problems.push(`${s.id}: joins must be 1–${MAX_JOINS} distinct ids of index tours (${JSON.stringify(j)?.slice(0, 60)})`);
+    }
     sectionSamples += L;
     sectionKm += (d.d?.[L - 1] || 0) / 1000;
   }

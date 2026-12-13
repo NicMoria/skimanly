@@ -141,25 +141,36 @@ export function Chip({
   children,
   label,
   className,
+  paused = false,
 }: {
   active: boolean;
   onClick: () => void;
   children: ReactNode;
   label?: string;
   className?: string;
+  /**
+   * Shown but not usable for now (e.g. "Favourable only" on a day without verdicts): faded, aria-disabled (still
+   * focusable, unlike `disabled`), and a tap does nothing. Pass `active` false meanwhile: a paused filter is not in
+   * effect, so it must neither look nor be announced as pressed (the caller keeps the setting).
+   */
+  paused?: boolean;
 }) {
   return (
     <button
       type="button"
       aria-pressed={active}
       aria-label={label}
-      onClick={onClick}
+      aria-disabled={paused || undefined}
+      onClick={paused ? undefined : onClick}
       className={cx(
         // 36 px pill, 44 px hit area (the ::before reaches 4 px above and below; the row leaves room for it).
         "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13px] font-medium transition-colors duration-150 before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']",
         active
           ? 'bg-slate-900 text-white'
-          : 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/[0.08] active:bg-slate-900/[0.12]',
+          : paused
+            ? 'bg-slate-900/[0.05] text-slate-700'
+            : 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/[0.08] active:bg-slate-900/[0.12]',
+        paused && 'cursor-default opacity-40',
         className,
       )}
     >

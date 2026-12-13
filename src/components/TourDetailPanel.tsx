@@ -1,19 +1,6 @@
 'use client';
 
-import {
-  ArrowUp,
-  Clock,
-  Download,
-  ExternalLink,
-  Heart,
-  MapPin,
-  PawPrint,
-  Route,
-  Scissors,
-  Share,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { Download, ExternalLink, Heart, PawPrint, Scissors, Share, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PROBLEM_LABEL, sampleLength } from '@/lib/risk';
 import { fmtKm, fmtM, fmtRelativeDayTime, type DayOption } from '@/lib/format';
@@ -39,9 +26,12 @@ import BulletinSection, { IGNORED_PROBLEMS, aspectMask } from './BulletinSection
 import { TourSnowSection, WeatherSection, type BuildStations } from './ConditionsSections';
 import ElevationProfile, { SLOPE_STRIP_COLORS, type ProfileBand } from './ElevationProfile';
 import RouteEditor from './RouteEditor';
+import { RouteRow } from './RouteRows';
+import SnowStartCard from './SnowStartCard';
 import type { CutRating, TurnSuggestion } from '@/lib/trim';
 import type { PowderEstimate } from '@/lib/powder';
 import type { TourSnow } from '@/lib/routes';
+import { isDescentTrack, type HigherStart, type SnowStart } from '@/lib/snow-start';
 import { isSectionId } from '@/lib/section';
 import {
   DangerBadge,
@@ -54,7 +44,6 @@ import {
   RiskMark,
   Section,
   SkeletonLine,
-  Tag,
   cx,
   dangerLabel,
   riskColor,
@@ -71,13 +60,34 @@ export interface DetailHeaderInfo {
   gain: number;
   km: number;
   time: string;
+  /** lowest point of the track (m) */
+  lo: number;
+  /** highest point of the track (m) */
+  hi: number;
 }
 
 export function headerInfo(entry: TourIndexEntry | null, detail: TourDetail | null): DetailHeaderInfo | null {
   if (entry) {
-    return { id: entry.id, name: entry.n, route: entry.r, difficulty: entry.d, summitEl: entry.el, gain: entry.g, km: entry.km, time: entry.t };
+    return {
+      id: entry.id,
+      name: entry.n,
+      route: entry.r,
+      difficulty: entry.d,
+      summitEl: entry.el,
+      gain: entry.g,
+      km: entry.km,
+      time: entry.t,
+      lo: entry.lo,
+      hi: entry.hi,
+    };
   }
   if (detail) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const e of detail.el) {
+      if (e < lo) lo = e;
+      if (e > hi) hi = e;
+    }
     return {
       id: detail.id,
       name: detail.name,
@@ -87,9 +97,105 @@ export function headerInfo(entry: TourIndexEntry | null, detail: TourDetail | nu
       gain: detail.gain,
       km: detail.km,
       time: detail.time,
+      lo: Number.isFinite(lo) ? lo : detail.summit.el,
+      hi: Number.isFinite(hi) ? hi : detail.summit.el,
     };
   }
   return null;
+}
+
+type HeaderMetaInfo = Pick<DetailHeaderInfo, 'difficulty' | 'gain' | 'km' | 'time' | 'lo' | 'hi' | 'summitEl'>;
+
+/** A section's highest point: the top the build oriented it to, or higher where the track rises above it. */
+function sectionTop(info: HeaderMetaInfo): number {
+  return Math.max(info.summitEl, Number.isFinite(info.hi) ? info.hi : -Infinity);
+}
+
+/** A section's elevation span, lowest to highest point: "2812–2940 m". */
+function sectionSpan(info: HeaderMetaInfo): string {
+  return `${Math.round(info.lo)}–${fmtM(sectionTop(info))}`;
+}
+
+/**
+ * The detail header's one quiet line. Tours: "WS- · 1060 m up · 3.1 km · 4 h · Bagnes" (missing parts left out).
+ * Sections: "2812–2940 m · 130 m up · 0.4 km · no SAC grade · Bagnes" (no "up" on a flat section).
+ */
+export function headerMeta(info: HeaderMetaInfo, regionName: string, section: boolean): string {
+  const up = info.gain > 0 ? `${fmtM(info.gain)} up` : '';
+  const parts = section
+    ? [sectionSpan(info), up, fmtKm(info.km), 'no SAC grade', regionName]
+    : [info.difficulty, up, fmtKm(info.km), info.time, regionName];
+  return parts.filter(Boolean).join(' · ');
+}
+
+/** "4 h" → "4 hours", "3:30 h" → "3 hours 30 minutes", "0:30 h" → "30 minutes"; anything else as it is. */
+function spokenTime(t: string): string {
+  const m = /^(\d+)(?::(\d{2}))?\s*h$/.exec(t.trim());
+  if (!m) return t;
+  const h = Number(m[1]);
+  const min = m[2] ? Number(m[2]) : 0;
+  const hs = h ? `${h} ${h === 1 ? 'hour' : 'hours'}` : '';
+  const ms = min ? `${min} minutes` : '';
+  return [hs, ms].filter(Boolean).join(' ') || t;
+}
+
+/** Spoken form of headerMeta: "Difficulty WS-, 1060 m elevation gain, 3.1 km ascent, 4 hours, region Bagnes". */
+export function headerMetaSpoken(info: HeaderMetaInfo, regionName: string, section: boolean): string {
+  const up = info.gain > 0 ? `${fmtM(info.gain)} elevation gain` : '';
+  const region = regionName ? `region ${regionName}` : '';
+  const parts = section
+    ? [`From ${Math.round(info.lo)} to ${fmtM(sectionTop(info))}`, up, `${fmtKm(info.km)} long`, 'no SAC grade', region]
+    : [info.difficulty ? `Difficulty ${info.difficulty}` : '', up, `${fmtKm(info.km)} ascent`, info.time ? spokenTime(info.time) : '', region];
+  return parts.filter(Boolean).join(', ');
+}
+
+/** A section line's height span ("1470–2260 m, …" or "…, 1470–2260 m"), at its start or its end. */
+const SPAN_HEAD = /^\d+–\d+ m, /;
+const SPAN_TAIL = /, \d+–\d+ m$/;
+
+/**
+ * The line under the title: the SAC route text; a section's generated line (an older cached lines file may lack it)
+ * without its height span, which the meta line right below gives already (from the track itself, not rounded to
+ * 10 m): "1470–2260 m, 500 m SE of the X route" → "500 m SE of the X route"; a tour without SAC text says so, with
+ * its start height once the route file is in. The picker and the search keep the full line.
+ */
+export function headerRouteText(info: Pick<DetailHeaderInfo, 'route'>, section: boolean, detail: TourDetail | null): string {
+  if (info.route && section) {
+    const t = info.route.replace(SPAN_HEAD, '').replace(SPAN_TAIL, '').trim();
+    return t ? t[0].toUpperCase() + t.slice(1) : info.route;
+  }
+  if (info.route) return info.route;
+  if (section) return 'Route section from swisstopo’s ski-route map';
+  return detail ? `No SAC description · starts at ${fmtM(detail.start.el)}` : 'No SAC description';
+}
+
+/** The picked day when the SLF bulletin doesn't cover it yet: "today", "tomorrow", else "Fri 18 Dec". */
+export function noBulletinDayLabel(day: Pick<DayOption, 'offset' | 'long'>): string {
+  return day.offset === 0 ? 'today' : day.offset === 1 ? 'tomorrow' : day.long;
+}
+
+/** What to say for a day the SLF bulletin doesn't cover yet (`w`: noBulletinDayLabel). */
+export function noBulletinText(w: string): string {
+  return `No SLF bulletin for ${w} yet. Verdicts show once it’s out, usually at 17:00 the day before.`;
+}
+
+/**
+ * The note for a day the SLF bulletin doesn't cover yet (no verdicts shown for it). The list shows it; the open tour
+ * says it in its verdict card instead (SkitourApp leaves the note out there), not twice.
+ */
+export function dayNoteText(day: Pick<DayOption, 'offset' | 'long'>): string {
+  return noBulletinText(noBulletinDayLabel(day));
+}
+
+/** The Bulletin section's state: still loading, didn't load (nothing to show), this region's, or no rating for it. */
+export function bulletinSectionState(
+  bulletinState: 'loading' | 'ok' | 'error',
+  hasBulletin: boolean,
+  hasRegion: boolean,
+): 'loading' | 'ok' | 'error' | 'none' {
+  if (bulletinState === 'loading') return 'loading';
+  if (bulletinState === 'error' && !hasBulletin) return 'error';
+  return hasRegion ? 'ok' : 'none';
 }
 
 /** Problems in the region bulletin that define core zones (aspect + elevation). */
@@ -189,6 +295,11 @@ export function VerdictCard({
   onCut,
   suggestion = null,
   dayCovered = false,
+  noBulletinDay = null,
+  bulletinState = 'ok',
+  indexState = 'ok',
+  onRetryLive,
+  onRetryIndex,
 }: {
   risk: TourRisk | null;
   detail: TourDetail | null;
@@ -208,36 +319,68 @@ export function VerdictCard({
   suggestion?: TurnSuggestion | null;
   /** The bulletin speaks for the picked day (SkitourApp dayCovered); without it no suggestion is offered. */
   dayCovered?: boolean;
+  /**
+   * A later day the SLF bulletin doesn't cover yet ("tomorrow", "Fri 18 Dec"): no verdict for it, and no turnaround
+   * editor. null = the bulletin covers the picked day.
+   */
+  noBulletinDay?: string | null;
+  /** The bulletin's load state: without a bulletin and with `error`, say so and offer a Retry. */
+  bulletinState?: 'loading' | 'ok' | 'error';
+  /** The tour index's load state: with a bulletin but no index, the route can't be rated; offer a Retry. */
+  indexState?: 'loading' | 'ok' | 'error';
+  onRetryLive?: () => void;
+  onRetryIndex?: () => void;
 }) {
   const [allReasons, setAllReasons] = useState(false);
-  const offered = offeredSuggestion({ suggestion, detail, fullRisk, bulletin, bulletinStale, dayCovered, section });
+  // A day the bulletin doesn't cover: grey, never today's verdict carried over (SkitourApp rates nothing for it, and
+  // this card shows no verdict, level, reasons, colours or turnaround for it whatever it is given).
+  const dayAhead = !!noBulletinDay;
+  const offered = dayAhead
+    ? null
+    : offeredSuggestion({ suggestion, detail, fullRisk, bulletin, bulletinStale, dayCovered, section });
   // With your own turnaround, the headline is your route's verdict; the full tour's stays right below.
-  const risk = cut ? cut.rating?.risk ?? null : fullRisk;
+  const risk = dayAhead ? null : cut ? cut.rating?.risk ?? null : fullRisk;
   const cls = risk?.cls ?? 'unknown';
-  const pending = !!cut?.pending;
+  const pending = !dayAhead && !!cut?.pending;
   const which = cut && detail
     ? `your ${section ? 'section' : 'route'} up to ${fmtM(detail.el[cut.range[1]])}`
     : section
       ? 'this section'
       : 'this route';
-  // With a bulletin on screen, "unknown" means this route could not be rated (no bulletin for its regions, or
-  // part of it is not covered by today's bulletin: risk.uncovered), not "no bulletin at all".
-  const title = pending ? 'Rating your route…' : cls === 'unknown' && bulletin ? 'No verdict' : riskLabel(cls);
-  const subtitle = pending
-    ? `Working out ${which} with today’s bulletin`
-    : cls === 'unknown'
-      ? bulletin
-        ? risk?.partial
-          ? 'Only this section is rated, not the way to and from it. Plan the whole route with the official SLF bulletin.'
-          : risk?.uncovered
+  const title = pending
+    ? 'Rating your route…'
+    : dayAhead
+      ? 'No verdict yet'
+      : cls === 'unknown' && bulletin
+        ? 'No verdict'
+        : riskLabel(cls);
+  // Data that didn't load: say which, with a Retry right here (not only in the list).
+  const bulletinFailed = !pending && !dayAhead && cls === 'unknown' && !bulletin && bulletinState === 'error';
+  const indexFailed = !pending && !dayAhead && cls === 'unknown' && !!bulletin && indexState === 'error';
+  const retry = bulletinFailed ? onRetryLive ?? null : indexFailed ? onRetryIndex ?? null : null;
+  let subtitle: string;
+  if (pending) subtitle = `Working out ${which} with today’s bulletin`;
+  else if (dayAhead) subtitle = noBulletinText(noBulletinDay);
+  else if (bulletinFailed) subtitle = 'The avalanche bulletin didn’t load.';
+  else if (indexFailed) subtitle = 'Couldn’t rate this route: the tour data didn’t load.';
+  else if (cls === 'unknown') {
+    // With a bulletin on screen, "unknown" means this route could not be rated (no bulletin for its regions, or
+    // part of it is not covered by today's bulletin: risk.uncovered), not "no bulletin at all".
+    subtitle = bulletin
+      ? risk?.partial
+        ? 'Only this section is rated, not the way to and from it. Plan the whole route with the official SLF bulletin.'
+        : risk?.uncovered
           ? `Today’s bulletin doesn’t cover all of ${which}.`
           : `Couldn’t rate ${which}. Check the official SLF bulletin before you go.`
-        : 'Check the official SLF bulletin before you go'
-      : (bulletinStale && bulletin
-          ? `For ${which}${section && !cut ? ' only' : ''} with the bulletin from ${fmtRelativeDayTime(bulletin.publicationTime)}`
-          : `For ${which}${section && !cut ? ' only' : ''} with today’s bulletin`) +
-        (section ? '. The way to and from it isn’t rated.' : '');
-  const fullCls = fullRisk?.cls ?? 'unknown';
+      : 'Check the official SLF bulletin before you go';
+  } else {
+    subtitle =
+      (bulletinStale && bulletin
+        ? `For ${which}${section && !cut ? ' only' : ''} with the bulletin from ${fmtRelativeDayTime(bulletin.publicationTime)}`
+        : `For ${which}${section && !cut ? ' only' : ''} with today’s bulletin`) +
+      (section ? '. The way to and from it isn’t rated.' : '');
+  }
+  const fullCls = dayAhead ? 'unknown' : fullRisk?.cls ?? 'unknown';
   const tint = `${riskColor(cls)}1f`;
   // "Done" and "Use" remove the focused button: give focus to the button that opens the editor.
   // Only after those: closing because you opened another route leaves focus to the panel (its title).
@@ -259,7 +402,10 @@ export function VerdictCard({
           <div className="text-[26px] font-semibold leading-none tracking-[-0.02em]" style={{ color: RISK_INK[cls] }}>
             {title}
           </div>
-          <div className="mt-1 text-[13px] text-slate-600">{subtitle}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-slate-600">
+            <span>{subtitle}</span>
+            {retry ? <RetryButton small onClick={retry} /> : null}
+          </div>
         </div>
       </div>
 
@@ -322,10 +468,10 @@ export function VerdictCard({
         {detail ? (
           <ElevationProfile
             detail={detail}
-            samples={cut ? cut.rating?.track.samples ?? null : track?.samples ?? null}
+            samples={dayAhead ? null : cut ? cut.rating?.track.samples ?? null : track?.samples ?? null}
             bands={bands}
             range={cut?.range ?? null}
-            editing={editing}
+            editing={editing && !dayAhead}
             onTurn={onCut}
           />
         ) : detailLoading ? (
@@ -335,7 +481,7 @@ export function VerdictCard({
         ) : (
           <p className="py-6 text-center text-[14px] text-slate-500">The route profile isn’t available.</p>
         )}
-        {detail && editing ? (
+        {detail && editing && !dayAhead ? (
           <RouteEditor
             detail={detail}
             turn={cut ? cut.range[1] : null}
@@ -379,15 +525,18 @@ export function VerdictCard({
               }}
             />
           ) : null}
-          <button
-            ref={editBtn}
-            type="button"
-            onClick={() => onEditing(true)}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-white/90 px-4 text-[15px] font-semibold text-slate-900 ring-1 ring-slate-900/10 active:bg-white"
-          >
-            <Scissors size={17} strokeWidth={2.3} aria-hidden />
-            {cut ? 'Edit your route' : 'Turn around before the top'}
-          </button>
+          {/* Not on a section without a turnaround (often a short stub), and not for a day without a verdict. */}
+          {(!section || cut) && !dayAhead ? (
+            <button
+              ref={editBtn}
+              type="button"
+              onClick={() => onEditing(true)}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-white/90 px-4 text-[15px] font-semibold text-slate-900 ring-1 ring-slate-900/10 active:bg-white"
+            >
+              <Scissors size={17} strokeWidth={2.3} aria-hidden />
+              {cut ? 'Edit your route' : 'Turn around before the top'}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -518,6 +667,27 @@ function TerrainSection({
 
 // ─────────────────────────── panel ───────────────────────────
 
+/**
+ * A route chip's second line: "ZS- · 1790 m ↑ · lowest 1490 m". The lowest point, not the start: 451 tours start more
+ * than 50 m above it (a dip on the way, or a lift or hut start above the valley).
+ */
+export function switcherMeta(t: Pick<TourIndexEntry, 'd' | 'g' | 'lo'>): string {
+  return [t.d, `${fmtM(t.g)} ↑`, `lowest ${fmtM(t.lo)}`].filter(Boolean).join(' · ');
+}
+
+/** A route chip's accessible name: "Von X, Be careful, difficulty ZS-, 1790 m gain, lowest point 1490 m". */
+export function switcherLabel(t: Pick<TourIndexEntry, 'n' | 'r' | 'd' | 'g' | 'lo'>, cls: RiskClass): string {
+  return [
+    t.r || t.n,
+    riskLabel(cls),
+    t.d ? `difficulty ${t.d}` : '',
+    `${fmtM(t.g)} gain`,
+    `lowest point ${fmtM(t.lo)}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
 /** Pick the route to the same summit; the map shows the others as dashed lines you can tap too. */
 function RouteSwitcher({
   summit,
@@ -547,6 +717,7 @@ function RouteSwitcher({
               type="button"
               role="radio"
               aria-checked={active}
+              aria-label={switcherLabel(t, cls)}
               onClick={() => (active ? undefined : onSelect(t.id))}
               className={cx(
                 'flex min-h-[44px] max-w-[240px] shrink-0 items-center gap-2 rounded-2xl border px-3 py-1.5 text-left transition-colors',
@@ -557,13 +728,51 @@ function RouteSwitcher({
               <span className="min-w-0">
                 <span className="block truncate text-[14px] font-medium leading-tight">{t.r || t.n}</span>
                 <span className={cx('block text-[12px] leading-tight', active ? 'text-white/70' : 'text-slate-500')}>
-                  {[t.d, `${fmtM(t.g)} ↑`].filter(Boolean).join(' · ')}
+                  {switcherMeta(t)}
                 </span>
               </span>
             </button>
           );
         })}
       </div>
+    </section>
+  );
+}
+
+const EMPTY_JOINS: readonly TourIndexEntry[] = [];
+const EMPTY_HIGHER: readonly HigherStart[] = [];
+
+/** "Routes this section joins": the described tours an end of the section touches, each opening to its own verdict. */
+export function JoinsBlock({
+  joins,
+  ratings,
+  onSelect,
+}: {
+  joins: readonly TourIndexEntry[];
+  ratings: Record<string, RiskClass>;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <section aria-label="Routes this section joins" className="mx-5 mt-4">
+      <p className="text-[13px] text-slate-500">Routes this section joins</p>
+      <ul className="mt-0.5">
+        {joins.map((t) => {
+          const cls = ratings[t.id] ?? 'unknown';
+          const name = `${t.n} ${fmtM(t.el)}`;
+          return (
+            <li key={t.id}>
+              <RouteRow
+                cls={cls}
+                name={name}
+                meta={`${t.r}${t.d ? ` · ${t.d}` : ''}`}
+                ariaLabel={[name, riskLabel(cls), t.r, t.d ? `difficulty ${t.d}` : ''].filter(Boolean).join(', ')}
+                onClick={() => onSelect(t.id)}
+              />
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-1 text-[12px] leading-snug text-slate-500">Each is rated from start to top.</p>
     </section>
   );
 }
@@ -608,6 +817,10 @@ export default function TourDetailPanel({
   onCutChange,
   suggestion = null,
   dayCovered = false,
+  noBulletinDay = null,
+  joins = EMPTY_JOINS,
+  snowStart = null,
+  higher = EMPTY_HIGHER,
 }: {
   info: DetailHeaderInfo | null;
   entry: TourIndexEntry | null;
@@ -659,11 +872,19 @@ export default function TourDetailPanel({
   suggestion?: TurnSuggestion | null;
   /** The bulletin speaks for the picked day (SkitourApp dayCovered); without it no suggestion is offered. */
   dayCovered?: boolean;
+  /** A later day the SLF bulletin doesn't cover yet ("tomorrow", "Fri 18 Dec"): no verdict. null = covered. */
+  noBulletinDay?: string | null;
+  /** A section's joined tours (detail.joins through the index): "Routes this section joins", each with its own mark. */
+  joins?: readonly TourIndexEntry[];
+  /** Little snow at the start (src/lib/snow-start.ts, from the snow map's depth grid); null = no card. */
+  snowStart?: SnowStart | null;
+  /** Other routes to this summit that start higher with snow (tours only). */
+  higher?: readonly HigherStart[];
 }) {
   const detail = detailState.data;
   const [editing, setEditing] = useState(false);
-  // Another tour: leave the editor.
-  useEffect(() => setEditing(false), [info?.id]);
+  // Another tour, or a day without a verdict: leave the editor.
+  useEffect(() => setEditing(false), [info?.id, noBulletinDay]);
   const section = entry?.x === 1 || isSectionId(info?.id);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const infoId = info?.id;
@@ -704,10 +925,14 @@ export default function TourDetailPanel({
     return (
       <div className="px-5 pb-6 pt-2">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-[22px] font-semibold">Tour not found</h2>
+          <h2 className="text-[22px] font-semibold">{section ? 'Route not found' : 'Tour not found'}</h2>
           <CloseButton onClose={onClose} />
         </div>
-        <p className="text-[15px] text-slate-600">This link points to a tour that isn’t in the current list.</p>
+        <p className="text-[15px] text-slate-600">
+          {section
+            ? 'This link points to a route section that isn’t on the current map.'
+            : 'This link points to a tour that isn’t in the current list.'}
+        </p>
       </div>
     );
   }
@@ -761,39 +986,24 @@ export default function TourDetailPanel({
               tabIndex={-1}
               className="text-[26px] font-semibold leading-[1.1] tracking-[-0.022em] text-slate-900 outline-none focus-visible:outline-none"
             >
-              {info.name}{' '}
-              <span className="tabular whitespace-nowrap text-[20px] font-normal tracking-normal text-slate-400">{fmtM(info.summitEl)}</span>
+              {info.name}
+              {/* A section's name is the nearest SAC summit, not its own top: no height after it. */}
+              {section ? null : (
+                <>
+                  {' '}
+                  <span className="tabular whitespace-nowrap text-[20px] font-normal tracking-normal text-slate-400">
+                    {fmtM(info.summitEl)}
+                  </span>
+                </>
+              )}
             </h2>
-            {info.route ? (
-              <p className="mt-1 text-[15px] text-slate-600">{info.route}</p>
-            ) : section ? (
-              <p className="mt-1 text-[15px] text-slate-600">Route section from swisstopo’s ski-route map</p>
-            ) : null}
-            {regionName ? (
-              <p className="mt-0.5 inline-flex items-center gap-1 text-[13px] text-slate-500">
-                <MapPin size={13} aria-hidden /> {regionName}
-              </p>
-            ) : null}
+            <p className="mt-1 text-[15px] text-slate-600">{headerRouteText(info, section, detail)}</p>
+            <p className="mt-1 pb-4 text-[14px] text-slate-500 tabular">
+              <span aria-hidden>{headerMeta(info, regionName, section)}</span>
+              <span className="sr-only">{headerMetaSpoken(info, regionName, section)}</span>
+            </p>
           </div>
           <CloseButton onClose={onClose} />
-        </div>
-        <div className="no-scrollbar -mx-5 mt-3 flex gap-1.5 overflow-x-auto px-5 pb-4">
-          {info.difficulty ? <Tag title="SAC ski difficulty">{info.difficulty}</Tag> : null}
-          {section ? <Tag title="No SAC description, grade or time for this line">No SAC grade</Tag> : null}
-          <Tag title="Elevation gain">
-            <ArrowUp size={13} strokeWidth={2.6} aria-hidden />
-            {fmtM(info.gain)}
-          </Tag>
-          <Tag title="Ascent distance">
-            <Route size={13} strokeWidth={2.4} aria-hidden />
-            {fmtKm(info.km)}
-          </Tag>
-          {info.time ? (
-            <Tag title="Ascent time">
-              <Clock size={13} strokeWidth={2.4} aria-hidden />
-              {info.time}
-            </Tag>
-          ) : null}
         </div>
       </header>
 
@@ -821,17 +1031,36 @@ export default function TourDetailPanel({
           bulletinStale={bulletinStale}
           cut={cut}
           section={section}
-          editing={editing && !!detail}
+          editing={editing && !!detail && !noBulletinDay}
           onEditing={setEditing}
           onCut={onCutChange}
           suggestion={suggestion}
           dayCovered={dayCovered}
+          noBulletinDay={noBulletinDay}
+          bulletinState={bulletinState}
+          indexState={indexState}
+          onRetryLive={onRetryLive}
+          onRetryIndex={onRetryIndex}
         />
       )}
       {detailState.error && !detail ? (
         <div className="mx-5 mt-3">
           <Quiet action={<RetryButton onClick={detailState.reload} />}>The route details couldn’t load.</Quiet>
         </div>
+      ) : null}
+
+      {section && joins.length ? <JoinsBlock joins={joins} ratings={ratings} onSelect={onSelectRoute} /> : null}
+
+      {snowStart ? (
+        <SnowStartCard
+          snowStart={snowStart}
+          section={section}
+          descent={!section && !!detail && isDescentTrack(info.route, detail)}
+          higher={section ? EMPTY_HIGHER : higher}
+          ratings={ratings}
+          onSelectRoute={onSelectRoute}
+          laterDay={dayOption.offset > 0 ? dayOption.long : null}
+        />
       ) : null}
 
       {/* Actions */}
@@ -868,6 +1097,8 @@ export default function TourDetailPanel({
         dayOption={dayOption}
         flags={weatherFlags}
         elevation={info.summitEl}
+        // the forecast point is the end the section is oriented to, not always its highest point (the header's span)
+        where={section ? 'At the upper end of this section' : 'At the summit'}
       />
 
       <TourSnowSection
@@ -892,7 +1123,13 @@ export default function TourDetailPanel({
         section={section}
       />
 
-      <BulletinSection region={region} regionName={regionName} validTo={bulletin?.validTo} state={bulletinState === 'loading' ? 'loading' : region ? 'ok' : 'error'} />
+      <BulletinSection
+        region={region}
+        regionName={regionName}
+        validTo={bulletin?.validTo}
+        state={bulletinSectionState(bulletinState, !!bulletin, !!region)}
+        onRetry={onRetryLive}
+      />
 
       {detail && detail.wz.length > 0 ? (
         <div className="mx-5 mb-5 flex gap-3 rounded-2xl bg-slate-900/[0.04] p-4">
