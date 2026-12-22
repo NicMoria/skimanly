@@ -57,7 +57,7 @@ export default function MyTours() {
   }, []);
   useEffect(() => void check(), [check]);
 
-  // The link in the app's About page appears on devices that have signed in once.
+  // Tells the app to ask the server for the login when it starts. It opens nothing by itself.
   useEffect(() => {
     if (view === 'list') writeStore(STORAGE_KEYS.myTours, true);
   }, [view]);
@@ -81,7 +81,7 @@ export default function MyTours() {
         </a>
         {view === 'list' ? (
           <button type="button" onClick={signOut} className="h-11 px-2 text-[15px] font-medium text-slate-600">
-            Sign out
+            Log out
           </button>
         ) : null}
       </div>
@@ -132,7 +132,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
 
   return (
     <form onSubmit={submit} className="space-y-3 rounded-3xl bg-white p-5 ring-1 ring-slate-900/[0.06]">
-      <p className="text-[15px] text-slate-600">Your ski tours from Garmin Connect. Only you can see them.</p>
+      <p className="text-[15px] text-slate-600">Log in to see your Garmin tours and to send routes to your watch.</p>
       {/* For password managers: they save a password together with a user name. */}
       <input type="text" name="username" autoComplete="username" value="my-tours" readOnly hidden />
       <label className="block">
@@ -152,7 +152,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
         {error}
       </p>
       <button type="submit" disabled={busy || !password} className={BUTTON}>
-        {busy ? <Spinner size={18} /> : null} Sign in
+        {busy ? <Spinner size={18} /> : null} Log in
       </button>
     </form>
   );

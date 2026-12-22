@@ -49,5 +49,5 @@ npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) →
 ## Environment
 
 The AI guide is **off** unless `GUIDE_ENABLED=1` **and** `ANTHROPIC_API_KEY` are set (both optional);
-`GUIDE_DAILY_CAP` (optional). `/my-tours` (the owner's Garmin tours) is **off** unless `GARMIN_PERSONAL_API_KEY` **and**
+`GUIDE_DAILY_CAP` (optional). `/my-tours` and the Watch button (the owner's Garmin parts, behind one login) are **off** unless `GARMIN_PERSONAL_API_KEY` **and**
 `MY_TOURS_PASSWORD` (≥ 12 characters) are set. All map/data APIs are keyless.

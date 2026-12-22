@@ -8,8 +8,11 @@ vi.mock('../Modal', () => ({
   default: ({ children, footer }: { children?: ReactNode; footer?: ReactNode }) => createElement('div', null, children, footer),
 }));
 
-import type { MyTour } from '@/lib/types';
+import { loadGarminStatus, mayUseGarmin } from '@/lib/garmin-session';
+import type { MyTour, MyToursStatus } from '@/lib/types';
 import { canShareFile, shareFile } from '@/lib/share-file';
+import { GarminEntry } from '../AboutSheet';
+import { TourActions } from '../TourDetailPanel';
 import { MyTourRow, SetupSteps, fmtMinutes, listError, signInError } from '../MyTours';
 import { WatchSteps } from '../WatchSheet';
 
@@ -89,5 +92,39 @@ describe('My tours', () => {
     const steps = (setup: 'missing' | 'weak') => text(renderToStaticMarkup(createElement(SetupSteps, { setup })));
     for (const name of ['GARMIN_PERSONAL_API_KEY', 'MY_TOURS_PASSWORD', 'at least 12 characters']) expect(steps('missing')).toContain(name);
     expect(steps('weak')).toMatch(/too short.*12 characters/);
+  });
+});
+
+describe('the login wall', () => {
+  const OUT: MyToursStatus = { setup: 'ready', signedIn: false };
+  const IN: MyToursStatus = { setup: 'ready', signedIn: true };
+  const answer = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status });
+
+  it('opens only with a login the server confirms', () => {
+    expect(mayUseGarmin(IN)).toBe(true);
+    for (const s of [null, OUT, { setup: 'missing', signedIn: true }, { setup: 'weak', signedIn: true }] as const) expect(mayUseGarmin(s)).toBe(false);
+  });
+
+  it('stays closed when the server fails, is unreachable or answers nonsense', async () => {
+    expect(await loadGarminStatus(answer(200, IN))).toEqual(IN);
+    expect(await loadGarminStatus(answer(500, IN))).toBeNull();
+    expect(await loadGarminStatus(answer(200, { signedIn: 'yes' }))).toBeNull();
+    expect(await loadGarminStatus(async () => { throw new TypeError('offline'); })).toBeNull();
+  });
+
+  it('shows the Watch button only to someone logged in; the other buttons stay', () => {
+    const actions = (onWatch?: () => void) =>
+      text(renderToStaticMarkup(createElement(TourActions, { saved: false, onToggleSave() {}, onShare() {}, onGpx() {}, onWatch, sacUrl: 'https://example.org' })));
+    expect(actions()).toBe('Favorite Share GPX SAC');
+    expect(actions(() => {})).toBe('Favorite Share GPX Watch SAC');
+  });
+
+  it('About: login link once set up, "My tours" when logged in, nothing before', () => {
+    const entry = (status: MyToursStatus | null) => renderToStaticMarkup(createElement(GarminEntry, { status }));
+    expect(entry(null)).toBe('');
+    expect(entry({ setup: 'missing', signedIn: false })).toBe('');
+    expect(entry(OUT)).toContain('href="/my-tours"');
+    expect(text(entry(OUT))).toMatch(/^Log in/);
+    expect(text(entry(IN))).toMatch(/^My tours/);
   });
 });

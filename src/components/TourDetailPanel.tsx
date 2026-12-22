@@ -772,6 +772,56 @@ export function JoinsBlock({
   );
 }
 
+/** The tour's buttons. One without its handler isn't shown. */
+export function TourActions({
+  saved,
+  onToggleSave,
+  onShare,
+  onGpx,
+  onWatch,
+  sacUrl,
+  onAskGuide,
+  guideReady,
+}: {
+  saved: boolean;
+  onToggleSave: () => void;
+  onShare: () => void;
+  onGpx?: () => void;
+  /** Only when logged in (garmin-session.ts). */
+  onWatch?: () => void;
+  sacUrl?: string | null;
+  onAskGuide?: () => void;
+  guideReady?: boolean;
+}) {
+  return (
+    <div className="flex gap-2 px-4 pb-5 pt-4">
+      <Action
+        icon={<Heart size={20} strokeWidth={2.2} className={cx(saved && 'fill-rose-500 text-rose-500')} aria-hidden />}
+        label="Favorite"
+        onClick={onToggleSave}
+        pressed={saved}
+        title={saved ? 'Remove from favorites' : 'Add to favorites'}
+      />
+      <Action icon={<Share size={20} strokeWidth={2.2} aria-hidden />} label="Share" onClick={onShare} />
+      {onGpx ? <Action icon={<Download size={20} strokeWidth={2.2} aria-hidden />} label="GPX" onClick={onGpx} /> : null}
+      {onWatch ? <Action icon={<Watch size={20} strokeWidth={2.2} aria-hidden />} label="Watch" onClick={onWatch} title="Send to your Garmin watch" /> : null}
+      {sacUrl ? (
+        <Action icon={<ExternalLink size={20} strokeWidth={2.2} aria-hidden />} label="SAC" title="SAC tour portal" href={sacUrl} />
+      ) : null}
+      {onAskGuide ? (
+        <Action
+          icon={<Sparkles size={20} strokeWidth={2.2} aria-hidden />}
+          label="AI guide"
+          onClick={onAskGuide}
+          emphasis
+          disabled={!guideReady}
+          title={guideReady ? undefined : 'Available once the route and weather have loaded'}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export default function TourDetailPanel({
   info,
   entry,
@@ -849,7 +899,8 @@ export default function TourDetailPanel({
   onToggleSave: () => void;
   onShare: () => void;
   onGpx: () => void;
-  onWatch: () => void;
+  /** Send to the Garmin watch; undefined when not logged in. */
+  onWatch?: () => void;
   guideAvailable: boolean;
   /** The route's verdict and the day's weather are in: the guide gets the full picture. */
   guideReady: boolean;
@@ -1060,32 +1111,16 @@ export default function TourDetailPanel({
         />
       ) : null}
 
-      {/* Actions */}
-      <div className="flex gap-2 px-4 pb-5 pt-4">
-        <Action
-          icon={<Heart size={20} strokeWidth={2.2} className={cx(saved && 'fill-rose-500 text-rose-500')} aria-hidden />}
-          label="Favorite"
-          onClick={onToggleSave}
-          pressed={saved}
-          title={saved ? 'Remove from favorites' : 'Add to favorites'}
-        />
-        <Action icon={<Share size={20} strokeWidth={2.2} aria-hidden />} label="Share" onClick={onShare} />
-        {detail ? <Action icon={<Download size={20} strokeWidth={2.2} aria-hidden />} label="GPX" onClick={onGpx} /> : null}
-        {detail ? <Action icon={<Watch size={20} strokeWidth={2.2} aria-hidden />} label="Watch" onClick={onWatch} title="Send to your Garmin watch" /> : null}
-        {detail?.sacUrl ? (
-          <Action icon={<ExternalLink size={20} strokeWidth={2.2} aria-hidden />} label="SAC" title="SAC tour portal" href={detail.sacUrl} />
-        ) : null}
-        {guideAvailable ? (
-          <Action
-            icon={<Sparkles size={20} strokeWidth={2.2} aria-hidden />}
-            label="AI guide"
-            onClick={onAskGuide}
-            emphasis
-            disabled={!guideReady}
-            title={guideReady ? undefined : 'Available once the route and weather have loaded'}
-          />
-        ) : null}
-      </div>
+      <TourActions
+        saved={saved}
+        onToggleSave={onToggleSave}
+        onShare={onShare}
+        onGpx={detail ? onGpx : undefined}
+        onWatch={detail ? onWatch : undefined}
+        sacUrl={detail?.sacUrl}
+        onAskGuide={guideAvailable ? onAskGuide : undefined}
+        guideReady={guideReady}
+      />
 
       {detail ? <TerrainSection detail={detail} entry={entry} region={region} track={track} /> : null}
 

@@ -642,6 +642,11 @@ Note: Next.js' fetch data cache refuses items > 2 MB → fetch big upstream payl
 
 ## Garmin
 
+**Login.** Both parts below are for the owner: the Watch button and My tours need a session that `/api/my-tours/session`
+confirms (`lib/garmin-session.ts`; no answer = no access). About shows the login link once key and password are set. The Watch
+button holds nothing secret (the same public route as the GPX button), so its wall is in the UI; the tours never leave the
+server without a session.
+
 **Route to the watch** (`WatchSheet.tsx`, `lib/share-file.ts`). Garmin gives its Courses API only to business partners, so
 the app hands the GPX file over the way Garmin documents for everyone: share sheet → Garmin Connect → Send to Device. Safari
 can share a GPX file; where the browser can't (Android Chrome, computers) the button downloads it.

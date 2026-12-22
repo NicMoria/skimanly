@@ -1,7 +1,8 @@
 'use client';
 
 import { ChevronRight, ExternalLink, Phone } from 'lucide-react';
-import { STORAGE_KEYS, readStore } from '@/lib/storage';
+import { mayUseGarmin } from '@/lib/garmin-session';
+import type { MyToursStatus } from '@/lib/types';
 import Modal from './Modal';
 import { RiskMark } from './ui';
 
@@ -70,7 +71,22 @@ const SOURCES: { name: string; what: string; href: string; licence?: string }[] 
   },
 ];
 
-export default function AboutSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** The owner's way in: a login link once a key and password are set, "My tours" when logged in. */
+export function GarminEntry({ status }: { status: MyToursStatus | null }) {
+  if (status?.setup !== 'ready') return null;
+  const loggedIn = mayUseGarmin(status);
+  return (
+    <a href="/my-tours" className="flex min-h-12 items-center justify-between gap-3 rounded-2xl bg-slate-900/[0.04] px-4 py-2 text-slate-900">
+      <span>
+        <span className="block font-semibold">{loggedIn ? 'My tours' : 'Log in'}</span>
+        <span className="block text-[13px] text-slate-500">{loggedIn ? 'From Garmin Connect' : 'My tours and Garmin watch, for the owner of this site'}</span>
+      </span>
+      <ChevronRight size={18} className="shrink-0 text-slate-400" aria-hidden />
+    </a>
+  );
+}
+
+export default function AboutSheet({ open, onClose, garmin = null }: { open: boolean; onClose: () => void; garmin?: MyToursStatus | null }) {
   return (
     <Modal open={open} onClose={onClose} title="About Shredtopia" wide>
       <div className="space-y-6 text-[15px] leading-relaxed text-slate-700">
@@ -200,15 +216,7 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
           </ul>
         </div>
 
-        {/* Only on the owner's devices; the sheet is built when it opens, never on the server. */}
-        {open && readStore<boolean>(STORAGE_KEYS.myTours, false) ? (
-          <a
-            href="/my-tours"
-            className="flex h-12 items-center justify-between rounded-2xl bg-slate-900/[0.04] px-4 font-semibold text-slate-900"
-          >
-            My tours <ChevronRight size={18} className="text-slate-400" aria-hidden />
-          </a>
-        ) : null}
+        <GarminEntry status={garmin} />
 
         <div className="rounded-2xl bg-slate-900/[0.04] p-4">
           <h3 className="mb-2 text-[15px] font-semibold text-slate-900">Emergency</h3>

@@ -24,6 +24,7 @@ import {
   type PlaceResult,
 } from '@/lib/data';
 import { dayOptions, difficultyBucket, fmtRelativeDayTime, gainBucket, zurichDate } from '@/lib/format';
+import { mayUseGarmin, useGarminStatus } from '@/lib/garmin-session';
 import { tourToGpx, gpxFileName, GPX_MIME } from '@/lib/gpx';
 import { rateTrack, regionDangerLevel, regionLevels } from '@/lib/risk';
 import { powderEstimate, recentWeather, type PowderEstimate } from '@/lib/powder';
@@ -183,6 +184,8 @@ export default function SkitourApp() {
   const [layersOpen, setLayersOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [watchFile, setWatchFile] = useState<File | null>(null); // open while set
+  const garminStatus = useGarminStatus(aboutOpen);
+  const garmin = mayUseGarmin(garminStatus);
   const [guideOpen, setGuideOpen] = useState(false);
   const [filters, setFilters] = useState<TourFilters>(EMPTY_FILTERS);
   const [snowSheetOpen, setSnowSheetOpen] = useState(false);
@@ -1186,7 +1189,7 @@ export default function SkitourApp() {
       onToggleSave={toggleSave}
       onShare={share}
       onGpx={downloadGpx}
-      onWatch={openWatch}
+      onWatch={garmin ? openWatch : undefined}
       guideAvailable={guideAvailable}
       guideReady={guideReady}
       onAskGuide={() => setGuideOpen(true)}
@@ -1422,8 +1425,8 @@ export default function SkitourApp() {
         onRetry={snowState.reload}
       />
       <RoutePicker routes={picker} onPick={pickRoute} onClose={closePicker} />
-      <AboutSheet open={aboutOpen} onClose={() => setAboutOpen(false)} />
-      <WatchSheet file={watchFile} onClose={() => setWatchFile(null)} onDownload={downloadGpx} />
+      <AboutSheet open={aboutOpen} onClose={() => setAboutOpen(false)} garmin={garminStatus} />
+      <WatchSheet file={garmin ? watchFile : null} onClose={() => setWatchFile(null)} onDownload={downloadGpx} />
       {info && guideAvailable ? (
         <GuideChat
           open={guideOpen}
