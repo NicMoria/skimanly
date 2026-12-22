@@ -109,6 +109,11 @@ const PROBLEM_ORDER: string[] = [
 ];
 const NON_CORE_PROBLEMS = new Set(['no_distinct_avalanche_problem', 'favourable_situation']);
 const ALL_ASPECTS = 0xff;
+/**
+ * No relief from a "minus" level where one of these applies: SLF's leaflet says to apply the reduction method
+ * "defensively" for old snow, and that it does not really apply to wet and gliding snow.
+ */
+const NO_MINUS_RELIEF = new Set(['persistent_weak_layers', 'wet_snow', 'gliding_snow']);
 
 // ─────────────────────────── compiled bulletins ───────────────────────────
 
@@ -342,13 +347,15 @@ interface CellResult {
   coreMask: number;
   /** Problem types of the core zone (sorted). */
   types: string[];
-  /** Interned reason-group id: same cls, kind, core, level+sub and problem types → same id. */
+  /** Orange only because of the level's "minus"; red at the plain level. */
+  eased: boolean;
+  /** Interned reason-group id: same cls, kind, core, level+sub, problem types and eased → same id. */
   gid: number;
 }
 
 const groupIds = new Map<string, number>();
-function groupKey(cls: string, kind: CellKind, coreMask: number, level: number, sub: string | undefined, types: string): string {
-  return `${cls}|${kind}|${coreMask ? 1 : 0}|${level}${sub ?? ''}|${types}`;
+function groupKey(cls: string, kind: CellKind, coreMask: number, level: number, sub: string | undefined, types: string, eased = false): string {
+  return `${cls}|${kind}|${coreMask ? 1 : 0}|${level}${sub ?? ''}|${types}|${eased ? 1 : 0}`;
 }
 
 // ─────────────────────────── SAC grade ───────────────────────────
@@ -378,23 +385,38 @@ function internGroup(key: string): number {
 
 /**
  * Rule 5 table. Returns [orangeFrom, redFrom, nearFrom] slope classes for effective level Le.
- * Subdivision "plus" lowers the orange threshold by one class (never relaxes):
+ * Subdivision "plus" lowers the orange threshold by one class:
  *   Le1: orange 4 → 3 · Le2: orange 2 → 1 · Le3: sc already orange from 1, so the near-track exposure
  *   threshold drops instead (nc ≥ 2 → nc ≥ 1) · Le4: unchanged (every ≥30° cell is already red) · Le5: red.
+ * Subdivision "minus" raises the red threshold by one class at Le2 (3 → 4) and Le3 (2 → 3), and nothing else: it
+ * can turn red into orange, never anything into green. SLF: enter the method's chart on the left (−) or right (+)
+ * side of the level's column; there orange turns red at ~43° for 2− (41° for 2) and ~38° for 3− (36° for 3).
+ * Callers decide where "minus" may count (see gridSub).
  */
-export function thresholds(le: number, plus: boolean): [number, number, number] {
+export function thresholds(le: number, sub?: DangerSubdivision): [number, number, number] {
+  const plus = sub === 'plus';
+  const minus = sub === 'minus';
   switch (le) {
     case 1:
       return [plus ? 3 : 4, NEVER, NEVER];
     case 2:
-      return [plus ? 1 : 2, 3, NEVER];
+      return [plus ? 1 : 2, minus ? 4 : 3, NEVER];
     case 3:
-      return [1, 2, plus ? 1 : 2];
+      return [1, minus ? 3 : 2, plus ? 1 : 2];
     case 4:
       return [NEVER, 1, 1];
     default:
       return le >= 5 ? [0, 0, 0] : [NEVER, NEVER, NEVER];
   }
+}
+
+/**
+ * The subdivision that counts for a cell's thresholds. "Minus" only counts up to level 3 (from level 4 large
+ * avalanches: no relief) and not inside the zone of an old-snow, wet-snow or gliding problem (NO_MINUS_RELIEF).
+ */
+function gridSub(level: number, sub: DangerSubdivision | undefined, coreTypes: readonly string[]): DangerSubdivision | undefined {
+  if (sub !== 'minus') return sub;
+  return level <= 3 && !coreTypes.some((t) => NO_MINUS_RELIEF.has(t)) ? sub : undefined;
 }
 
 /** Classify one terrain cell. Exported for tests / debugging. */
@@ -405,7 +427,7 @@ export function classifyCell(
   nc: number,
 ): { cls: 'green' | 'orange' | 'red'; kind: CellKind } {
   if (le >= 5) return { cls: 'red', kind: 'extreme' };
-  const [orangeFrom, redFrom, nearFrom] = thresholds(le, sub === 'plus');
+  const [orangeFrom, redFrom, nearFrom] = thresholds(le, sub);
   const n = Math.max(nc, sc);
   if (sc >= redFrom) return { cls: 'red', kind: 'slope' };
   if (sc >= orangeFrom) return { cls: 'orange', kind: 'slope' };
@@ -424,9 +446,11 @@ function evalCell(cb: CBulletin, band: number, asp: number, sc: number, nc: numb
   const coreMask = coreMaskAt(cb, e, asp);
   const le = (coreMask ? lv.level : Math.max(1, lv.level - 1)) as DangerLevel;
   // Level 5 (very high): red everywhere, inside or outside the core zone.
-  const c = lv.level >= 5 ? { cls: 'red' as const, kind: 'extreme' as CellKind } : classifyCell(le, lv.sub, sc, nc);
   const mi = maskInfo(cb, coreMask);
-  const gid = internGroup(groupKey(c.cls, c.kind, coreMask, lv.level, lv.sub, mi.key));
+  const sub = gridSub(lv.level, lv.sub, mi.types);
+  const c = lv.level >= 5 ? { cls: 'red' as const, kind: 'extreme' as CellKind } : classifyCell(le, sub, sc, nc);
+  const eased = sub === 'minus' && c.cls === 'orange' && classifyCell(le, undefined, sc, nc).cls === 'red';
+  const gid = internGroup(groupKey(c.cls, c.kind, coreMask, lv.level, lv.sub, mi.key, eased));
   const out: CellResult = {
     cls: c.cls,
     kind: c.kind,
@@ -436,6 +460,7 @@ function evalCell(cb: CBulletin, band: number, asp: number, sc: number, nc: numb
     le,
     coreMask,
     types: mi.types,
+    eased,
     gid,
   };
   if (cacheable && cb.cells.size < 100_000) cb.cells.set(packed, out);
@@ -448,25 +473,32 @@ interface RouteCell {
   kind: CellKind;
   gid: number;
   slopeClass: number; // class shown in the reason text
-  /** Steep terrain beside the route that would be 'red' to ski: keeps the tour at least orange (like redM > 0). */
-  besideRed: boolean;
+  /**
+   * Orange here, but red without the relief from the SAC grade or a "minus" level: keeps the tour at least orange,
+   * however short the section (like redM > 0).
+   */
+  wasRed: boolean;
 }
 
 /**
  * Evaluate a cell of a route whose grade caps its own steepness at `cap` (gradeSlopeCap). Where the mapped
  * line touches steeper terrain (scMap > cap), the route is rated at the capped class; the steeper terrain beside
  * it can lower 'red' only to 'orange' — never to green — and is reported as kind 'beside'. Danger level ≤ 3 only.
+ * The two reliefs do not add up: a capped class that is orange only because of a "minus" level counts as red here.
  */
 function routeCell(cb: CBulletin, band: number, asp: number, scMap: number, nc: number, cap: number): RouteCell {
   const r = evalCell(cb, band, asp, scMap, nc);
   // From level 4 large avalanches from the slopes beside a route reach it: no relief there.
   if (scMap > cap && r.cls !== 'green' && r.level <= 3) {
     const rc = evalCell(cb, band, asp, cap, nc);
-    if (rc.cls === 'red') return { r: rc, cls: 'red', kind: rc.kind, gid: rc.gid, slopeClass: cap, besideRed: false };
+    if (rc.cls === 'red' || rc.eased) {
+      const gid = rc.eased ? internGroup(groupKey('red', rc.kind, rc.coreMask, rc.level, rc.sub, rc.types.join(','))) : rc.gid;
+      return { r: rc, cls: 'red', kind: rc.kind, gid, slopeClass: cap, wasRed: false };
+    }
     const gid = internGroup(groupKey('orange', 'beside', r.coreMask, r.level, r.sub, r.types.join(',')));
-    return { r, cls: 'orange', kind: 'beside', gid, slopeClass: scMap, besideRed: r.cls === 'red' };
+    return { r, cls: 'orange', kind: 'beside', gid, slopeClass: scMap, wasRed: r.cls === 'red' || r.eased };
   }
-  return { r, cls: r.cls, kind: r.kind, gid: r.gid, slopeClass: r.kind === 'near' ? nc : scMap, besideRed: false };
+  return { r, cls: r.cls, kind: r.kind, gid: r.gid, slopeClass: r.kind === 'near' ? nc : scMap, wasRed: r.eased };
 }
 
 // ─────────────────────────── fingerprint ───────────────────────────
@@ -529,6 +561,7 @@ interface Group {
   cls: 'green' | 'orange' | 'red';
   kind: CellKind;
   core: boolean;
+  eased: boolean; // orange only because of a "minus" level (CellResult.eased)
   level: DangerLevel;
   sub?: DangerSubdivision;
   problems: string[];
@@ -642,7 +675,8 @@ function groupText(g: Group, tourCls: RiskClass): string {
   const zone = g.core
     ? ` in today's core zone (${[problemsText(g.problems), lvl].filter(Boolean).join(', ')})`
     : ` outside the core zone (${lvl})`;
-  return `${short}${m} of ${slope} ${where}slopes at ${elev}${zone}`;
+  const limit = g.eased ? ' — at the upper limit for a “−” level: judge each slope on site' : '';
+  return `${short}${m} of ${slope} ${where}slopes at ${elev}${zone}${limit}`;
 }
 
 const UNKNOWN_RISK = (): TourRisk => ({
@@ -717,7 +751,7 @@ function rateCells(
   let orangeM = 0;
   let maxClassAll = 0;
   let anyCell = false;
-  let besideRed = false;
+  let wasRed = false;
   // Rule 1: terrain today's SLF bulletin does not cover — an SLF region it leaves out, or ground outside every SLF
   // region (across the border) — is never called favourable. Such cells are still rated with the base bulletin
   // below (which can only add caution), but a green result becomes "No verdict"; its warnings are kept.
@@ -797,7 +831,7 @@ function rateCells(
       }
       if (r.coreMask) usedCore[u] |= r.coreMask;
 
-      if (rcell.besideRed) besideRed = true;
+      if (rcell.wasRed) wasRed = true;
       if (rcell.cls === 'red') redM += meters;
       else if (rcell.cls === 'orange') orangeM += meters;
       else continue;
@@ -811,6 +845,7 @@ function rateCells(
           cls: rcell.cls,
           kind,
           core: r.coreMask !== 0,
+          eased: r.eased && rcell.cls === 'orange' && kind === 'slope',
           level: r.level,
           sub: r.sub,
           problems: r.types,
@@ -839,7 +874,7 @@ function rateCells(
   // Rule 6.
   let cls: RiskClass;
   if (level >= 5 || redM >= RED_METERS) cls = 'red';
-  else if (redM > 0 || besideRed || orangeM >= ORANGE_METERS || level >= 4) cls = 'orange';
+  else if (redM > 0 || wasRed || orangeM >= ORANGE_METERS || level >= 4) cls = 'orange';
   else cls = 'green';
   // Rule 1: would be green, but part of the route is not covered by today's bulletin → no verdict. The reasons
   // below are still built as for a green tour (short steep sections, start early), minus the "fits today's level" line.

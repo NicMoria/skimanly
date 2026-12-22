@@ -87,16 +87,28 @@ Per terrain cell (fingerprint group or track sample) with region r, elevation e,
    | 3  | class 1 (30–35°) | class 2 (≥35°) | nc ≥ 2 and not red → orange (steep slopes ≥35° within ~75 m) |
    | 4  | — | class 1 (≥30°) | nc ≥ 1 and not red → orange (runout / exposure) |
    | 5  | red everywhere | | |
-   Subdivision `plus` lowers the orange threshold by one class (more cautious); never relaxes.
+   Subdivision `plus` lowers the orange threshold by one class (more cautious).
+   Subdivision `minus` raises the **red** threshold by one class at Le 2 (40° → 45°) and Le 3 (35° → 40°), nothing
+   else. Source: SLF says to enter the method's chart on the left (−) or right (+) side of the level's column
+   (slf.ch news, 28.11.2022, "Subdivision of danger levels"). Read off the chart in the leaflet "Caution –
+   Avalanches!" (8th ed. 2022), orange turns red at ≈ 42.7° / 41.0° / 39.5° for 2− / 2= / 2+ and ≈ 37.9° / 36.2° /
+   34.5° for 3− / 3= / 3+; a 5° class takes the chart's colour at its middle. The margin is thin (0.2–0.4° for −),
+   and SLF warns that a 3− is still a level 3, so the relief is fenced in:
+   - it turns red into orange, **never anything into green**: such metres keep the tour at least orange, however few;
+   - only where the forecast level L ≤ 3 (a 4− gets none, not even outside the core zone);
+   - not inside the zone of an old-snow (`persistent_weak_layers`), wet-snow or gliding-snow problem (the leaflet:
+     apply the method "defensively" / "not really applicable" / "not applicable");
+   - it does not add to the SAC-grade relief of 5b;
+   - the reason text says "at the upper limit for a “−” level: judge each slope on site".
 5b. **SAC grade caps the route's own steepness.** The mapped lines are accurate to ~10–20 m, so in narrow valleys a
    line can lie on the steep side slope while the real track runs on the gentle ground at its foot. The grade bounds
    how steep the route itself goes: L → class 1 (≤35°), WS → 2 (≤40°), ZS → 3 (≤45°), S → 4 (≤50°),
    SS/AS/EX/unknown → 5 (no cap). Where sc > cap **and the cell's level L ≤ 3**, the cell is rated at the capped
    class: red there stays red; otherwise the cell is **orange** ("right beside 40–50° N slopes … stay on the gentle
-   line, off and away from them") — never green — and if the uncapped cell would have been red, `besideRed` keeps
-   the whole tour at least orange. From level 4 there is no relief: large avalanches from the slopes beside a route
+   line, off and away from them") — never green — and if the uncapped cell would have been red, `wasRed` keeps
+   the whole tour at least orange (the same flag as for `minus` metres). From level 4 there is no relief: large avalanches from the slopes beside a route
    reach it.
-6. Tour: redM / orangeM = summed metres. cls = red if any L5, or redM ≥ 45; orange if redM > 0, besideRed, orangeM ≥ 30 or max L ≥ 4; else green. Summit-region bulletin decides L for tours whose fingerprint is empty (no ≥30° terrain nearby). **Regions crossed** (`rr`, flat `[regionIdx, minBand, maxBand]` groups of 100 m bands) also raise the tour level, so a level-4/5 region crossed only on gentle terrain still makes the tour orange/red and its bulletin is listed.
+6. Tour: redM / orangeM = summed metres. cls = red if any L5, or redM ≥ 45; orange if redM > 0, wasRed, orangeM ≥ 30 or max L ≥ 4; else green. Summit-region bulletin decides L for tours whose fingerprint is empty (no ≥30° terrain nearby). **Regions crossed** (`rr`, flat `[regionIdx, minBand, maxBand]` groups of 100 m bands) also raise the tour level, so a level-4/5 region crossed only on gentle terrain still makes the tour orange/red and its bulletin is listed.
    `rateTour` (index fingerprint) and `rateTrack` (full track) must agree; `index-consistency.test.ts` checks it on the real data.
 7. Wet-snow / gliding problems with period `later` → reason "start early, be off steep slopes before midday".
 Reasons are short, concrete, most severe first ("≈220 m of 35–40° N/NE slopes at 2400–2700 m inside today's core zone (persistent weak layers, level 3)"). A green tour only says "within today's limits" when nothing on the route exceeds them, and names the level where its steepest sections lie (not a higher level from a region crossed on gentle terrain); short orange bits (< 30 m) are listed and the wording says so.

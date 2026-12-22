@@ -147,9 +147,14 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
             </table>
           </div>
           <p className="mt-3">
-            A “+” level (e.g. 3+) lowers the caution limit by one class. A tour is <em>Not today</em> when
-            about 45 m or more of it falls in the right-hand column, or at level 5. It is <em>Be careful</em>{' '}
-            when any of it does, when about 30 m or more falls in the middle column, or at level 4.
+            A “+” level (e.g. 3+) lowers the caution limit by one class. A “−” level (2− or 3−) raises the{' '}
+            <em>Not today</em> limit by one class, but never makes a tour <em>Favourable</em>. It doesn’t count
+            where old snow, wet snow or gliding snow is the problem.
+          </p>
+          <p className="mt-3">
+            A tour is <em>Not today</em> when about 45 m or more of it falls in the right-hand column, or at
+            level 5. It is <em>Be careful</em> when any of it does, when about 30 m or more falls in the middle
+            column, or at level 4.
           </p>
           <p className="mt-3">
             The mapped route lines are accurate to about 10–20 m. So the route’s SAC grade sets how steep the

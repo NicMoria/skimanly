@@ -92,14 +92,97 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
     expect(rateTour(mkEntry(cell(HIGH, -1, 0, 0, 100)), REGIONS, b).level).toBe(3);
   });
 
-  it('subdivision plus lowers the orange threshold by one class, never relaxes', () => {
+  it('subdivision plus lowers the orange threshold by one class', () => {
     expect(one(1, N, 3, 3, 'plus')).toBe('orange');
     expect(one(2, N, 1, 1, 'plus')).toBe('orange');
     expect(one(2, N, 1, 1, 'neutral')).toBe('green');
     expect(one(2, N, 3, 3, 'plus')).toBe('red');
     expect(one(3, N, 0, 1, 'plus')).toBe('orange'); // Le 3: exposure threshold nc ≥ 1
     expect(one(3, S, 1, 1, 'plus')).toBe('orange'); // outside core: Le 2+ → orange from class 1
-    expect(one(2, N, 2, 2, 'minus')).toBe('orange'); // minus never relaxes
+  });
+
+  it('subdivision minus raises the red threshold by one class at levels 2 and 3 (SLF chart, left side of the column)', () => {
+    // 3−: 35–40° is orange, 40° and steeper stays red
+    expect(one(3, N, 2, 2, 'minus')).toBe('orange');
+    expect(one(3, N, 2, 2, 'neutral')).toBe('red');
+    expect(one(3, N, 2, 2)).toBe('red'); // no subdivision published: no relief
+    expect(one(3, N, 3, 3, 'minus')).toBe('red');
+    // 2−: 40–45° is orange, 45° and steeper stays red
+    expect(one(2, N, 3, 3, 'minus')).toBe('orange');
+    expect(one(2, N, 4, 4, 'minus')).toBe('red');
+    // outside the core zone 3− counts as 2−
+    expect(one(3, S, 3, 3, 'minus')).toBe('orange');
+    expect(one(3, S, 4, 4, 'minus')).toBe('red');
+  });
+
+  it('subdivision minus never makes anything green: a 3− is still a level 3', () => {
+    expect(one(3, N, 1, 1, 'minus')).toBe('orange');
+    expect(one(3, N, 0, 2, 'minus')).toBe('orange');
+    expect(one(2, N, 2, 2, 'minus')).toBe('orange');
+    for (const level of [1, 2, 3, 4, 5] as DangerLevel[])
+      for (const asp of [N, S, -1])
+        for (const band of [HIGH, LOW])
+          for (let sc = 0; sc <= 5; sc++)
+            for (let nc = sc; nc <= 5; nc++) {
+              const minus = one(level, asp, sc, nc, 'minus', band);
+              const neutral = one(level, asp, sc, nc, 'neutral', band);
+              // the only change allowed is red → orange
+              if (minus !== neutral) expect([level <= 3, neutral, minus]).toEqual([true, 'red', 'orange']);
+            }
+  });
+
+  it('subdivision minus gives no relief at level 4, inside or outside the core zone', () => {
+    expect(one(4, N, 1, 1, 'minus')).toBe('red');
+    expect(one(4, S, 2, 2, 'minus')).toBe('red'); // Le 3, but large avalanches: no relief
+  });
+
+  it('subdivision minus gives no relief where an old-snow, wet-snow or gliding problem applies', () => {
+    for (const type of ['persistent_weak_layers', 'wet_snow', 'gliding_snow'] as const) {
+      const b = mkBulletin({
+        level: 3,
+        sub: 'minus',
+        problems: [
+          { type: 'wind_slab', aspects: ['N', 'NE'], period: 'all_day', lo: 2000 },
+          { type, aspects: ['N'], period: 'all_day', lo: 2400 },
+        ],
+      });
+      const at = (asp: number, band: number) => rateTour(mkEntry(cell(band, asp, 2, 2, 100)), REGIONS, b).cls;
+      expect(at(N, HIGH)).toBe('red'); // inside that problem's zone
+      expect(at(-1, HIGH)).toBe('red'); // unknown aspect: may be inside it
+      expect(at(1, HIGH)).toBe('orange'); // NE: only the wind slab applies
+      expect(at(N, 22)).toBe('orange'); // N below 2400 m: only the wind slab applies
+    }
+  });
+
+  it('subdivision minus never makes a tour favourable, however short the eased section is', () => {
+    for (const m of [1, 10, 29, 30, 44, 45, 500])
+      for (const [level, sc] of [[3, 2], [2, 3]] as [DangerLevel, number][]) {
+        const f = cell(HIGH, N, sc, sc, m);
+        expect(rateTour(mkEntry(f), REGIONS, mkBulletin({ level, sub: 'minus' })).cls).toBe('orange');
+        // same where the grade caps the route below the mapped slope (WS → 35–40°)
+        expect(rateTour(mkEntry(f, { d: 'WS' }), REGIONS, mkBulletin({ level, sub: 'minus' })).cls).toBe('orange');
+      }
+  });
+
+  it('subdivision minus does not add to the relief from the SAC grade', () => {
+    // WS goes up to 35–40°; the mapped line touches 40–45°. At level 3 that is red, and at 3− it stays red.
+    const f = cell(HIGH, N, 3, 3, 100);
+    const at = (sub: DangerSubdivision) => rateTour(mkEntry(f, { d: 'WS' }), REGIONS, mkBulletin({ level: 3, sub }));
+    expect(at('neutral').cls).toBe('red');
+    expect(at('minus').cls).toBe('red');
+    expect(at('minus').redM).toBe(100);
+  });
+
+  it('says so when a section is only orange because of the minus', () => {
+    const r = rateTour(mkEntry(cell(HIGH, N, 2, 2, 200)), REGIONS, mkBulletin({ level: 3, sub: 'minus' }));
+    expect(r.cls).toBe('orange');
+    expect(r.redM).toBe(0);
+    expect(r.orangeM).toBe(200);
+    expect(r.reasons[0].text).toContain('level 3−');
+    expect(r.reasons[0].text).toMatch(/at the upper limit for a “−” level/);
+    // sections that would be orange anyway don't say it
+    const plain = rateTour(mkEntry(cell(HIGH, N, 1, 1, 200)), REGIONS, mkBulletin({ level: 3, sub: 'minus' }));
+    expect(plain.reasons[0].text).not.toContain('upper limit');
   });
 
   it('uses only ratings whose elevation range contains the cell; none → max − 1', () => {
