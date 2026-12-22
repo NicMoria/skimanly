@@ -8,6 +8,7 @@ export const STORAGE_KEYS = {
   favorites: 'skitour.favorites.v2',
   layers: 'skitour.layers.v1',
   hint: 'skitour.hint.v1',
+  myTours: 'skitour.mytours.v1', // true once this device has signed in to /my-tours (only shows the link)
 } as const;
 
 export function readStore<T>(key: string, fallback: T): T {

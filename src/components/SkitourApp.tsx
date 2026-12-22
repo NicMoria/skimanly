@@ -64,6 +64,7 @@ import type {
   TrackRisk,
 } from '@/lib/types';
 import AboutSheet from './AboutSheet';
+import WatchSheet from './WatchSheet';
 import { BottomSheet, type Snap } from './BottomSheet';
 import { mergeStations, useDayWeather, useNearbyStations } from './ConditionsSections';
 import DayPicker from './DayPicker';
@@ -181,6 +182,7 @@ export default function SkitourApp() {
   const [searchUsed, setSearchUsed] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [watchFile, setWatchFile] = useState<File | null>(null); // open while set
   const [guideOpen, setGuideOpen] = useState(false);
   const [filters, setFilters] = useState<TourFilters>(EMPTY_FILTERS);
   const [snowSheetOpen, setSnowSheetOpen] = useState(false);
@@ -1020,25 +1022,38 @@ export default function SkitourApp() {
     }
   }, [selectedId, info, isSection, selectedRisk, verdictLoading, bulletinStale, bulletin, notify]);
 
+  /** The selected route as a GPX file: your own version of it if you set one. */
+  const gpxFile = useCallback((): File | null => {
+    if (!detail) return null;
+    try {
+      const gpx = tourToGpx(travelledDetail(detail, range), { turnaround: !!range });
+      const name = range ? gpxFileName(detail, turnaroundText(detail.el[range[1]])) : gpxFileName(detail);
+      return new File([gpx], name, { type: GPX_MIME });
+    } catch {
+      return null;
+    }
+  }, [detail, range]);
+
+  const openWatch = useCallback(() => {
+    const file = gpxFile();
+    if (file) setWatchFile(file);
+    else notify('Couldn’t create the GPX file');
+  }, [gpxFile, notify]);
+
   const downloadGpx = useCallback(() => {
     if (!detail) return;
-    try {
-      // Your own version of the route if you set one.
-      const part = travelledDetail(detail, range);
-      const blob = new Blob([tourToGpx(part, { turnaround: !!range })], { type: GPX_MIME });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = range ? gpxFileName(detail, turnaroundText(detail.el[range[1]])) : gpxFileName(detail);
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      notify('GPX downloaded');
-    } catch {
-      notify('Couldn’t create the GPX file');
-    }
-  }, [detail, range, notify]);
+    const file = gpxFile();
+    if (!file) return notify('Couldn’t create the GPX file');
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    notify('GPX downloaded');
+  }, [detail, gpxFile, notify]);
 
   const dayUncoveredNote = !bulletin
     ? 'No avalanche bulletin loaded.'
@@ -1171,6 +1186,7 @@ export default function SkitourApp() {
       onToggleSave={toggleSave}
       onShare={share}
       onGpx={downloadGpx}
+      onWatch={openWatch}
       guideAvailable={guideAvailable}
       guideReady={guideReady}
       onAskGuide={() => setGuideOpen(true)}
@@ -1407,6 +1423,7 @@ export default function SkitourApp() {
       />
       <RoutePicker routes={picker} onPick={pickRoute} onClose={closePicker} />
       <AboutSheet open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <WatchSheet file={watchFile} onClose={() => setWatchFile(null)} onDownload={downloadGpx} />
       {info && guideAvailable ? (
         <GuideChat
           open={guideOpen}

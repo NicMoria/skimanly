@@ -11,6 +11,7 @@
  *   - /api/weather   → WeatherForecast   (Open-Meteo, per tour summit or network-section top)
  *   - /api/snow      → SnowReport        (SLF IMIS stations, latest snow depth)
  *   - /api/guide     → streamed text     (optional Claude briefing; GET → GuideStatus)
+ *   - /api/my-tours  → MyToursPage       (the owner's Garmin tours, behind a password; off by default)
  */
 
 // ─────────────────────────── basics ───────────────────────────
@@ -387,6 +388,34 @@ export interface GeocodeResponse {
 }
 
 // ─────────────────────────── AI guide (optional) ───────────────────────────
+
+/** GET /api/my-tours/session. `setup`: 'missing' = no Garmin key or password set, 'weak' = password too short. */
+export interface MyToursStatus {
+  setup: 'ready' | 'missing' | 'weak';
+  signedIn: boolean;
+}
+
+/** One of the owner's own ski tours, recorded with a Garmin watch. null = Garmin gives no value. */
+export interface MyTour {
+  id: string; // Garmin activity id
+  name: string;
+  date: string; // local start day, "2026-12-12"
+  km: number | null;
+  gain: number | null; // m
+  minutes: number | null;
+  top: number | null; // highest point, m
+  /** The app's tour this probably was (same start, same height, only one summit fits). */
+  match: { id: string; name: string } | null;
+}
+
+/** GET /api/my-tours?start=0 (needs the session cookie). `next`: `start` of the following page, null at the end. */
+export interface MyToursPage {
+  tours: MyTour[];
+  next: number | null;
+}
+
+/** Error body of /api/my-tours when Garmin fails: key refused or expired, too many requests, no answer. */
+export type GarminFailure = 'key' | 'busy' | 'down';
 
 export interface GuideStatus {
   available: boolean; // false unless GUIDE_ENABLED=1 and ANTHROPIC_API_KEY are both set (off by default)

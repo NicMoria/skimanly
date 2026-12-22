@@ -1,6 +1,6 @@
 'use client';
 
-import { Download, ExternalLink, Heart, PawPrint, Scissors, Share, Sparkles, X } from 'lucide-react';
+import { Download, ExternalLink, Heart, PawPrint, Scissors, Share, Sparkles, Watch, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PROBLEM_LABEL, coreProblems, sampleLength } from '@/lib/risk';
 import { fmtKm, fmtM, fmtRelativeDayTime, type DayOption } from '@/lib/format';
@@ -567,7 +567,7 @@ function Action({
   );
   if (href) {
     return (
-      <a href={href} target="_blank" rel="noreferrer" className={cls}>
+      <a href={href} target="_blank" rel="noreferrer" title={title} className={cls}>
         {icon}
         <span className="truncate">{label}</span>
       </a>
@@ -798,6 +798,7 @@ export default function TourDetailPanel({
   onToggleSave,
   onShare,
   onGpx,
+  onWatch,
   guideAvailable,
   guideReady,
   onAskGuide,
@@ -848,6 +849,7 @@ export default function TourDetailPanel({
   onToggleSave: () => void;
   onShare: () => void;
   onGpx: () => void;
+  onWatch: () => void;
   guideAvailable: boolean;
   /** The route's verdict and the day's weather are in: the guide gets the full picture. */
   guideReady: boolean;
@@ -1069,8 +1071,9 @@ export default function TourDetailPanel({
         />
         <Action icon={<Share size={20} strokeWidth={2.2} aria-hidden />} label="Share" onClick={onShare} />
         {detail ? <Action icon={<Download size={20} strokeWidth={2.2} aria-hidden />} label="GPX" onClick={onGpx} /> : null}
+        {detail ? <Action icon={<Watch size={20} strokeWidth={2.2} aria-hidden />} label="Watch" onClick={onWatch} title="Send to your Garmin watch" /> : null}
         {detail?.sacUrl ? (
-          <Action icon={<ExternalLink size={20} strokeWidth={2.2} aria-hidden />} label="SAC portal" href={detail.sacUrl} />
+          <Action icon={<ExternalLink size={20} strokeWidth={2.2} aria-hidden />} label="SAC" title="SAC tour portal" href={detail.sacUrl} />
         ) : null}
         {guideAvailable ? (
           <Action

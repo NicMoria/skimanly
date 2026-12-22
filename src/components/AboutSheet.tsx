@@ -1,6 +1,7 @@
 'use client';
 
-import { ExternalLink, Phone } from 'lucide-react';
+import { ChevronRight, ExternalLink, Phone } from 'lucide-react';
+import { STORAGE_KEYS, readStore } from '@/lib/storage';
 import Modal from './Modal';
 import { RiskMark } from './ui';
 
@@ -83,7 +84,7 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
             <RiskMark cls="green" size={24} />
             <span>
               <strong className="font-semibold text-slate-900">Favourable</strong> — the route stays within
-              today’s limits, apart from short bits (under ~30 m) listed in the details.
+              today’s limits, apart from short bits listed in the details.
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -169,8 +170,10 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
             The mapped route lines are accurate to about 10–20 m. So the route’s SAC grade sets how steep the
             route itself gets (L up to ~35°, WS ~40°, ZS ~45°, S ~50°). Where the line touches steeper ground —
             a cliff band, a gorge side — the track passes beside it: up to level 3 that is <em>Be careful</em>{' '}
-            (stay on the gentle line and away from it), never <em>Favourable</em>. From level 4 it counts in
-            full, because large avalanches from those slopes reach the route.
+            (stay on the gentle line and away from it). Where the level counts as 1, up to ~100 m of it leaves a
+            tour <em>Favourable</em>, with the warning in the details, unless old, wet or gliding snow is the
+            problem there. From level 4 it counts in full, because large avalanches from those slopes reach the
+            route.
           </p>
         </div>
 
@@ -196,6 +199,16 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
             ))}
           </ul>
         </div>
+
+        {/* Only on the owner's devices; the sheet is built when it opens, never on the server. */}
+        {open && readStore<boolean>(STORAGE_KEYS.myTours, false) ? (
+          <a
+            href="/my-tours"
+            className="flex h-12 items-center justify-between rounded-2xl bg-slate-900/[0.04] px-4 font-semibold text-slate-900"
+          >
+            My tours <ChevronRight size={18} className="text-slate-400" aria-hidden />
+          </a>
+        ) : null}
 
         <div className="rounded-2xl bg-slate-900/[0.04] p-4">
           <h3 className="mb-2 text-[15px] font-semibold text-slate-900">Emergency</h3>
