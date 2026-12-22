@@ -17,6 +17,7 @@
  */
 import {
   ASPECTS,
+  type AvalancheProblem,
   type BulletinSummary,
   type DangerLevel,
   type DangerSubdivision,
@@ -114,7 +115,6 @@ const PROBLEM_ORDER: string[] = [
   'gliding_snow',
   'cornices',
 ];
-const NON_CORE_PROBLEMS = new Set(['no_distinct_avalanche_problem', 'favourable_situation']);
 const ALL_ASPECTS = 0xff;
 /**
  * No relief (from a "minus" level or for an avoidable step) where one of these applies: SLF's leaflet says to apply the
@@ -140,7 +140,8 @@ interface CProblem {
   hi: number;
   asp: number;
   period: string;
-  core: boolean; // eligible for the core zone
+  zone: boolean; // describes a danger zone (definesZone)
+  level?: DangerLevel; // the problem's own danger level; undefined = the region's
 }
 
 interface CBulletin {
@@ -151,13 +152,8 @@ interface CBulletin {
   maxSub?: DangerSubdivision;
   /** Memoised cell results, keyed by packed (band, aspect, sc, nc). */
   cells: Map<number, CellResult>;
-  /** Memoised core-mask → sorted problem types. */
-  masks: Map<number, MaskInfo>;
-}
-
-interface MaskInfo {
-  types: string[];
-  key: string;
+  /** Memoised zone mask → sorted problem types. */
+  masks: Map<number, string[]>;
 }
 
 interface Compiled {
@@ -207,23 +203,38 @@ function compile(b: RegionBulletin): CBulletin | null {
     hi: num(p.hi, Infinity),
     asp: aspectMask(p.aspects),
     period: p.period ?? 'all_day',
-    core: !NON_CORE_PROBLEMS.has(String(p.type)),
+    zone: definesZone(p),
+    level: p.level,
   }));
   let best = ratings[0];
   for (const r of ratings) if (r.level > best.level || (r.level === best.level && r.subRank > best.subRank)) best = r;
   return { key: b.key, ratings, problems, maxLevel: best.level, maxSub: best.sub, cells: new Map(), masks: new Map() };
 }
 
-function maskInfo(cb: CBulletin, mask: number): MaskInfo {
-  let mi = cb.masks.get(mask);
-  if (!mi) {
-    const types: string[] = [];
-    for (let k = 0; k < cb.problems.length && k < 30; k++) if (mask & (1 << k)) types.push(cb.problems[k].type);
-    const sorted = sortProblems(types);
-    mi = { types: sorted, key: sorted.join(',') };
-    cb.masks.set(mask, mi);
+/**
+ * Does this bulletin entry describe a danger zone? Every avalanche problem does (no aspects or heights = everywhere).
+ * "No distinct avalanche problem" does only when SLF gives it aspects or heights: it then states the zone of the danger
+ * level like any other ("moderate (2−) in … aspects above 2000 m. Other slopes about one danger level less").
+ */
+export function definesZone(p: AvalancheProblem): boolean {
+  if (p.type === 'favourable_situation') return false;
+  return p.type !== 'no_distinct_avalanche_problem' || p.aspects.length > 0 || p.lo != null || p.hi != null;
+}
+
+/** Problems whose zone is the core zone of the region's danger level (rule 3): not those SLF rates lower. */
+export function coreProblems(region: RegionBulletin | null): AvalancheProblem[] {
+  const top = Math.max(0, ...(region?.danger ?? []).map((r) => r.level));
+  return (region?.problems ?? []).filter((p) => definesZone(p) && (p.level ?? top) >= top);
+}
+
+/** Types of the problems in a zone mask (sorted). */
+function zoneTypes(cb: CBulletin, mask: number): string[] {
+  let types = cb.masks.get(mask);
+  if (!types) {
+    types = sortProblems(cb.problems.filter((_, k) => k < 30 && mask & (1 << k)).map((p) => p.type));
+    cb.masks.set(mask, types);
   }
-  return mi;
+  return types;
 }
 
 function compiledFor(bulletin: BulletinSummary): Compiled {
@@ -325,20 +336,31 @@ function levelInRange(cb: CBulletin, lo: number, hi: number): LevelHit {
 }
 
 /**
- * Rule 3: bitmask (by problem index) of problems whose core zone contains (e, a). An unknown aspect (a = −1,
- * where the coarse DEM could not resolve the slope direction — it can still be steep) counts as any aspect.
+ * Rule 3: bitmask (by problem index) of the problems whose zone contains (e, a), whatever their level. An unknown aspect
+ * (a = −1, where the coarse DEM could not resolve the slope direction — it can still be steep) counts as any aspect.
  */
-function coreMaskAt(cb: CBulletin, e: number, a: number): number {
+function zoneMaskAt(cb: CBulletin, e: number, a: number): number {
   const bit = a >= 0 && a < 8 ? 1 << a : ALL_ASPECTS;
   let m = 0;
   for (let i = 0; i < cb.problems.length && i < 30; i++) {
     const p = cb.problems[i];
-    if (!p.core) continue;
+    if (!p.zone) continue;
     if (e < p.lo || e >= p.hi) continue;
     if (p.asp !== ALL_ASPECTS && !(p.asp & bit)) continue;
     m |= 1 << i;
   }
   return m;
+}
+
+/**
+ * Rule 3: is a cell with danger level `level` in its core zone? Only if one of the problems there has that level. A problem
+ * SLF rates lower (say gliding snow at 2 on a level 3 day) says nothing about level 3: like all other slopes, its zone
+ * counts one level lower. A problem without a level of its own counts at the region's.
+ */
+function isCore(cb: CBulletin, zoneMask: number, level: DangerLevel): boolean {
+  for (let k = 0; k < cb.problems.length && k < 30; k++)
+    if (zoneMask & (1 << k) && (cb.problems[k].level ?? level) >= level) return true;
+  return false;
 }
 
 /** 'beside': the mapped line touches terrain steeper than the route's grade allows (see gradeSlopeCap). */
@@ -351,20 +373,23 @@ interface CellResult {
   sub?: DangerSubdivision;
   subRank: number;
   le: DangerLevel;
-  coreMask: number;
-  /** Problem types of the core zone (sorted). */
+  /** In the core zone of `level` (isCore). */
+  core: boolean;
+  /** Problems whose zone contains the cell, whatever their level (bitmask). */
+  zoneMask: number;
+  /** Their types (sorted). */
   types: string[];
   /** Orange only because of the level's "minus"; red at the plain level. */
   eased: boolean;
   /** Slope class from which the cell is red (thresholds). */
   redFrom: number;
-  /** Interned reason-group id: same cls, kind, core, level+sub, problem types and eased → same id. */
+  /** Interned reason-group id: same cls, kind, core, level+sub, eased and (in the core zone) problem types → same id. */
   gid: number;
 }
 
 const groupIds = new Map<string, number>();
-function groupKey(cls: string, kind: CellKind, coreMask: number, level: number, sub: string | undefined, types: string, eased = false): string {
-  return `${cls}|${kind}|${coreMask ? 1 : 0}|${level}${sub ?? ''}|${types}|${eased ? 1 : 0}`;
+function groupId(cls: string, kind: CellKind, c: Pick<CellResult, 'core' | 'level' | 'sub' | 'types'>, eased = false): number {
+  return internGroup(`${cls}|${kind}|${c.core ? 1 : 0}|${c.level}${c.sub ?? ''}|${c.core ? c.types.join(',') : ''}|${eased ? 1 : 0}`);
 }
 
 // ─────────────────────────── SAC grade ───────────────────────────
@@ -424,9 +449,9 @@ export function thresholds(le: number, sub?: DangerSubdivision): [number, number
  * The subdivision that counts for a cell's thresholds. "Minus" only counts up to level 2 (a 3− has far more accidents
  * than any level 2, inside and outside the core zone) and not inside the zone of an old-snow, wet-snow or gliding problem (NO_RELIEF).
  */
-function gridSub(level: number, sub: DangerSubdivision | undefined, coreTypes: readonly string[]): DangerSubdivision | undefined {
+function gridSub(level: number, sub: DangerSubdivision | undefined, types: readonly string[]): DangerSubdivision | undefined {
   if (sub !== 'minus') return sub;
-  return level <= 2 && !coreTypes.some((t) => NO_RELIEF.has(t)) ? sub : undefined;
+  return level <= 2 && !types.some((t) => NO_RELIEF.has(t)) ? sub : undefined;
 }
 
 /** Classify one terrain cell. Exported for tests / debugging. */
@@ -453,14 +478,14 @@ function evalCell(cb: CBulletin, band: number, asp: number, sc: number, nc: numb
   if (hit) return hit;
   const e = band * 100 + 50;
   const lv = levelAt(cb, e, asp);
-  const coreMask = coreMaskAt(cb, e, asp);
-  const le = (coreMask ? lv.level : Math.max(1, lv.level - 1)) as DangerLevel;
+  const zoneMask = zoneMaskAt(cb, e, asp);
+  const core = isCore(cb, zoneMask, lv.level);
+  const le = (core ? lv.level : Math.max(1, lv.level - 1)) as DangerLevel;
   // Level 5 (very high): red everywhere, inside or outside the core zone.
-  const mi = maskInfo(cb, coreMask);
-  const sub = gridSub(lv.level, lv.sub, mi.types);
+  const types = zoneTypes(cb, zoneMask);
+  const sub = gridSub(lv.level, lv.sub, types);
   const c = lv.level >= 5 ? { cls: 'red' as const, kind: 'extreme' as CellKind } : classifyCell(le, sub, sc, nc);
   const eased = sub === 'minus' && c.cls === 'orange' && classifyCell(le, undefined, sc, nc).cls === 'red';
-  const gid = internGroup(groupKey(c.cls, c.kind, coreMask, lv.level, lv.sub, mi.key, eased));
   const out: CellResult = {
     cls: c.cls,
     kind: c.kind,
@@ -468,11 +493,12 @@ function evalCell(cb: CBulletin, band: number, asp: number, sc: number, nc: numb
     sub: lv.sub,
     subRank: lv.subRank,
     le,
-    coreMask,
-    types: mi.types,
+    core,
+    zoneMask,
+    types,
     eased,
     redFrom: thresholds(le, sub)[1],
-    gid,
+    gid: groupId(c.cls, c.kind, { core, level: lv.level, sub: lv.sub, types }, eased),
   };
   if (cacheable && cb.cells.size < 100_000) cb.cells.set(packed, out);
   return out;
@@ -506,15 +532,14 @@ function routeCell(cb: CBulletin, band: number, asp: number, scMap: number, nc: 
   if (scMap > cap && r.cls !== 'green' && r.level <= 3) {
     const rc = evalCell(cb, band, asp, cap, nc);
     if (rc.cls === 'red' || rc.eased) {
-      const gid = rc.eased ? internGroup(groupKey('red', rc.kind, rc.coreMask, rc.level, rc.sub, rc.types.join(','))) : rc.gid;
+      const gid = rc.eased ? groupId('red', rc.kind, rc) : rc.gid;
       return { r: rc, cls: 'red', kind: rc.kind, gid, slopeClass: cap, redFrom: rc.eased ? thresholds(rc.le)[1] : rc.redFrom, wasRed: false };
     }
-    const gid = internGroup(groupKey('orange', 'beside', r.coreMask, r.level, r.sub, r.types.join(',')));
+    const gid = groupId('orange', 'beside', r);
     return { r, cls: 'orange', kind: 'beside', gid, slopeClass: scMap, redFrom: r.redFrom, wasRed: r.cls === 'red' || r.eased };
   }
   if (r.eased && !rated) {
-    const gid = internGroup(groupKey('red', r.kind, r.coreMask, r.level, r.sub, r.types.join(',')));
-    return { r, cls: 'red', kind: r.kind, gid, slopeClass: scMap, redFrom: thresholds(r.le)[1], wasRed: false };
+    return { r, cls: 'red', kind: r.kind, gid: groupId('red', r.kind, r), slopeClass: scMap, redFrom: thresholds(r.le)[1], wasRed: false };
   }
   return { r, cls: r.cls, kind: r.kind, gid: r.gid, slopeClass: r.kind === 'near' ? nc : scMap, redFrom: r.redFrom, wasRed: r.eased };
 }
@@ -821,7 +846,7 @@ function rateCells(
   let steepSub: DangerSubdivision | undefined;
   let steepRank = -1;
   const used: CBulletin[] = [base]; // bulletins touched by the route (usually 1–2)
-  const usedCore: number[] = [0]; // OR of core masks per used bulletin
+  const usedZones: number[] = [0]; // OR of zone masks per used bulletin
   const created: Group[] = [];
   const cap = gradeSlopeCap(ctx.grade);
 
@@ -846,7 +871,7 @@ function rateCells(
     }
     if (used.indexOf(cb) < 0) {
       used.push(cb);
-      usedCore.push(0);
+      usedZones.push(0);
     }
   }
 
@@ -885,9 +910,9 @@ function rateCells(
       if (u < 0) {
         u = used.length;
         used.push(cb);
-        usedCore.push(0);
+        usedZones.push(0);
       }
-      if (r.coreMask) usedCore[u] |= r.coreMask;
+      usedZones[u] |= r.zoneMask;
 
       if (rcell.wasRed) wasRed = true;
       if (rcell.cls === 'red') redM += meters;
@@ -902,7 +927,7 @@ function rateCells(
           gid,
           cls: rcell.cls,
           kind,
-          core: r.coreMask !== 0,
+          core: r.core,
           eased: r.eased && rcell.cls === 'orange' && kind === 'slope',
           level: r.level,
           sub: r.sub,
@@ -1021,7 +1046,7 @@ function rateCells(
     level,
     redM: Math.round(redM),
     orangeM: Math.round(orangeM),
-    problems: problemsEntered(used, usedCore) as ProblemType[],
+    problems: problemsEntered(used, usedZones) as ProblemType[],
     reasons: ordered,
   };
   if (sub) out.sub = sub;
@@ -1034,7 +1059,7 @@ function problemsEntered(used: CBulletin[], masks: number[]): string[] {
   let all: string[] | null = null;
   for (let i = 0; i < used.length; i++) {
     if (!masks[i]) continue;
-    const types = maskInfo(used[i], masks[i]).types;
+    const types = zoneTypes(used[i], masks[i]);
     if (!first) first = types;
     else if (types !== first) {
       if (!all) all = first.slice();
@@ -1207,7 +1232,7 @@ export function rateTrack(detail: TourDetail, regions: string[], bulletin: Bulle
     const rc = routeCell(cb, Math.floor(e / 100), detail.asp?.[i] ?? -1, scMap, nc, cap, !!own);
     // Same rule as rateCells: terrain today's bulletin does not cover is never drawn as favourable.
     samples[i] = !own && rc.cls === 'green' ? 'unknown' : rc.cls;
-    core[i] = rc.r.coreMask !== 0;
+    core[i] = rc.r.core;
   }
   return { risk, samples, core };
 }

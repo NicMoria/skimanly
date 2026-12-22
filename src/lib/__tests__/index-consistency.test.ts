@@ -76,6 +76,7 @@ describe('built tour data', () => {
       day([{ level: 2, period: 'all_day', sub: 'minus' }], [slab]),
       day([{ level: 2, period: 'all_day', sub: 'plus' }], [slab, old]),
       day([{ level: 2, period: 'all_day', hi: 2400 }, { level: 3, period: 'all_day', lo: 2400 }], [slab]),
+      day([{ level: 3, period: 'all_day' }], [{ ...old, level: 3 }, { type: 'gliding_snow', aspects: [], period: 'all_day', level: 2 }]),
       null, // not rated today
     ];
     const bulletin = (pick: (regionIdx: number) => number) =>
@@ -84,7 +85,7 @@ describe('built tour data', () => {
         regionToBulletin: Object.fromEntries(full.regions.flatMap((r, i) => (kinds[pick(i)] ? [[r, `K${pick(i)}`]] : []))),
         bulletins: Object.fromEntries(kinds.flatMap((k, i) => (k ? [[`K${i}`, { ...k, key: `K${i}` }]] : []))),
       }) as BulletinSummary;
-    const bulletins = [bulletin(() => 0), bulletin(() => 1), bulletin((i) => i % 5), bulletin((i) => (i * 7 + 3) % 5)];
+    const bulletins = [bulletin(() => 0), bulletin(() => 1), bulletin((i) => i % 6), bulletin((i) => (i * 7 + 3) % 6)];
     const wrong: string[] = [];
     let eased = 0;
     for (const t of full.tours.filter((x) => x.fs)) {

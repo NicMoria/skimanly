@@ -40,7 +40,8 @@ and improve the verdicts.
 | Before | 62,710 | 66,032 | 27,777 |
 | A. 2− and 3− eased | 60,897 | 67,845 | 27,777 |
 | B. Only 2− eased | 62,413 | 66,329 | 27,777 |
-| **B, plus short steps with a way around, no relief where the bulletin has no level (on the branch now)** | **62,413** | **66,329** | **27,777** |
+| B, plus short steps with a way around, no relief where the bulletin has no level | 62,413 | 66,329 | 27,777 |
+| **The same, plus each problem at its own danger level (BACKTEST.md, section 6; now)** | **57,235** | **70,460** | **28,881** |
 | C. B, plus level 1 as in SLF's chart | 62,413 | 71,242 | 23,130 |
 
 ## Why accidents alone are not enough

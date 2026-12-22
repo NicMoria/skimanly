@@ -77,7 +77,7 @@ accidents since November 2023 the original bulletin was used as well.
 | At the 77 accidents with the original bulletin, before and now | 4 % | 44 % | 52 % |
 | Others within 10 km, before and now | 9 % | 44 % | 46 % |
 
-- **No accident tour got a milder verdict from the new rules,** in either run.
+- **No accident tour got a milder verdict from the new rules,** in either run. (Section 6 came later and is not included here.)
 - **The verdict carries information.** At level 2, 18 % of the accident tours were green, against 30 % of their
   neighbours, and 26 % red against 18 %. At level 3 it separates less: 63 % red against 57 %.
 - **Green is not safe.** About one accident tour in eleven was green that day.
@@ -120,6 +120,34 @@ Accident days compared with other days at the same station, then only with days 
 At level 3 the bulletin already contains what the stations show. At level 2, a day with 20–40 cm of new snow looks worse than
 the level says. That rests on 19 accidents, so it is a lead, not a rule. 43 % of accidents were on lee slopes; chance
 would give 38 %.
+
+## 6. Which strict rules can be loosened?
+
+Every strict rule was loosened alone and the freed tours compared with the tours already in the milder class: same method as
+section 1, tours within 200 m, 760 accidents since December 2004. The bar was set before looking: the freed tours do no
+worse (odds at most about 1), in the winters before and after 2014, and SLF's method does not say otherwise.
+
+| Rule loosened | Freed tours against the milder class | Before / from 2014 | Result |
+|---|---|---|---|
+| **A problem below the region's level no longer makes a core zone of that level** (343 accidents) | red → orange **0.93 (0.60–1.46)**, orange → green **0.57 (0.23–1.40)** | 1.00 / 0.89, 0.86 / 0.32 | **In.** SLF's own wording |
+| Steep ground beside the route, up to 100 m, at effective level 1 | 0.52 (0.13–1.98) | 0.74 / 0.38 | Not in: SLF says to look at the "vicinity of tracks" at levels 1–2. Owner's decision |
+| Orange from 45 m instead of 30 m | 1.05 (0.53–2.08) | 1.65 / 0.49 | No: fails on the older winters |
+| Orange from 100 m | 1.84 (1.26–2.69) | 1.84 / 1.84 | No |
+| Red from 100 m instead of 45 m | 1.46 (1.14–1.87) | 1.16 / 1.63 | No |
+| 35–40° green at level 2 | 2.46 (1.74–3.46) | 2.40 / 2.50 | No |
+| Level 3 outside the core zone: red from 45° | 1.20 (0.64–2.26) | 1.30 / 1.16 | No |
+| Level 3: steep slopes close by no longer count | 2.44 (1.37–4.34) | 2.96 / 2.24 | No |
+| "+" levels counted like "=" | 0.48 (0.07–3.34) | – / 0.54 | No: 3 accidents, sub-levels only since 2022/23 |
+
+How the first row was tested: bulletins before November 2023 name wet and gliding snow without a level. They were given one
+level less than the region. Since then SLF states it, and on level 3 days with dry snow it was lower in 351 of 387 cases (at
+level 2 in only 140 of 645, so the level 3 result counts most: red → orange 0.75, 0.39–1.46). With the stated levels alone
+(112 accidents since November 2023) the freed red tours had 1.81 (0.80–4.10), from 10 accidents: too few to settle anything,
+and worth another look after this winter.
+
+The same reading makes the app stricter where SLF gives a zone with "no distinct avalanche problem": it used to be ignored.
+
+These tests were one-off scripts and are not in the repo.
 
 ## Still open
 

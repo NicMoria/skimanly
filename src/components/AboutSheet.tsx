@@ -107,7 +107,8 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
           <p>
             Each ~30 m of the route has a known elevation, aspect and slope class. For that spot we take the
             bulletin’s danger level for its region and elevation. If the spot is outside the bulletin’s core
-            zone (the aspects and elevations of today’s avalanche problems), the level counts one lower.
+            zone (the aspects and elevations SLF gives for that level), the level counts one lower. A problem
+            that SLF rates lower, say gliding snow at 2 on a level 3 day, doesn’t make its slopes level 3.
             Slope limits then follow the SLF Graphical Reduction Method:
           </p>
           <div className="mt-3 overflow-hidden rounded-2xl ring-1 ring-slate-900/[0.08]">

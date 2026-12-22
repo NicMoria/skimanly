@@ -2,7 +2,7 @@
 
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { formatAspects, problemLabel } from '@/lib/risk';
+import { definesZone, formatAspects, problemLabel } from '@/lib/risk';
 import { fmtElevationBand, fmtRelativeDayTime } from '@/lib/format';
 import { ASPECTS, type Aspect, type AvalancheProblem, type RegionBulletin } from '@/lib/types';
 import { Quiet, RetryButton, Section, cx } from './ui';
@@ -22,9 +22,15 @@ export function aspectMask(aspects: Aspect[] | undefined): number {
   return m;
 }
 
-function ProblemRow({ p, expanded }: { p: AvalancheProblem; expanded: boolean }) {
-  const ignored = IGNORED_PROBLEMS.has(p.type);
-  const where = ignored ? '' : [formatAspects(aspectMask(p.aspects)), fmtElevationBand(p)].filter(Boolean).join(', ');
+/** Where a problem lies, and its level when SLF rates it below the region's `top` level (rule 3 of the risk engine). */
+export function problemWhere(p: AvalancheProblem, top: number): string {
+  if (!definesZone(p)) return '';
+  const zone = [formatAspects(aspectMask(p.aspects)), fmtElevationBand(p)].filter(Boolean).join(', ');
+  return p.level && p.level < top ? `${zone} · only level ${p.level}` : zone;
+}
+
+function ProblemRow({ p, top, expanded }: { p: AvalancheProblem; top: number; expanded: boolean }) {
+  const where = problemWhere(p, top);
   return (
     <li className="py-2.5 first:pt-0">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -91,7 +97,7 @@ export default function BulletinSection({
           {region.problems.length ? (
             <ul className="divide-y divide-slate-900/[0.06]">
               {region.problems.map((p, i) => (
-                <ProblemRow key={`${p.type}${i}`} p={p} expanded={expanded} />
+                <ProblemRow key={`${p.type}${i}`} p={p} top={Math.max(...region.danger.map((r) => r.level))} expanded={expanded} />
               ))}
             </ul>
           ) : null}

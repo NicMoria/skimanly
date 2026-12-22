@@ -2,7 +2,7 @@
 
 import { Download, ExternalLink, Heart, PawPrint, Scissors, Share, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PROBLEM_LABEL, sampleLength } from '@/lib/risk';
+import { PROBLEM_LABEL, coreProblems, sampleLength } from '@/lib/risk';
 import { fmtKm, fmtM, fmtRelativeDayTime, type DayOption } from '@/lib/format';
 import type { AsyncState } from '@/lib/data';
 import {
@@ -196,11 +196,6 @@ export function bulletinSectionState(
   if (bulletinState === 'loading') return 'loading';
   if (bulletinState === 'error' && !hasBulletin) return 'error';
   return hasRegion ? 'ok' : 'none';
-}
-
-/** Problems in the region bulletin that define core zones (aspect + elevation). */
-export function coreProblems(region: RegionBulletin | null) {
-  return (region?.problems ?? []).filter((p) => !IGNORED_PROBLEMS.has(p.type));
 }
 
 // ─────────────────────────── verdict ───────────────────────────

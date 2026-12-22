@@ -237,6 +237,97 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
   });
 });
 
+describe('each avalanche problem has its own danger level (rule 3)', () => {
+  const slab = { type: 'wind_slab', aspects: ['N', 'NE'], period: 'all_day', lo: 2000, level: 3 } as const;
+  /** Class of one 100 m cell on a level 3 day: wind slab N–NE ≥ 2000 m at level 3, gliding snow everywhere at `gliding`. */
+  const day = (gliding: DangerLevel | undefined, asp: number, sc: number) => {
+    const b = mkBulletin({
+      level: 3,
+      problems: [
+        { ...slab, aspects: [...slab.aspects] },
+        { type: 'gliding_snow', aspects: [], period: 'all_day', ...(gliding ? { level: gliding } : {}) },
+      ],
+    });
+    return rateTour(mkEntry(cell(HIGH, asp, sc, sc, 100)), REGIONS, b);
+  };
+
+  it('slopes that only a lower-rated problem covers count one level lower, not as core zone', () => {
+    expect(day(2, S, 2).cls).toBe('orange'); // 35–40° at effective level 2
+    expect(day(2, S, 3).cls).toBe('red'); // 40–45°
+  });
+
+  it('the zone of the problem at the region’s level stays as strict as before', () => {
+    expect(day(2, N, 2).cls).toBe('red');
+  });
+
+  it('a problem two levels lower still counts only one level lower', () => {
+    expect(day(1, S, 2).cls).toBe('orange');
+    expect(day(1, S, 3).cls).toBe('red');
+  });
+
+  it('a problem without its own level counts at the region’s level', () => {
+    expect(day(undefined, S, 2).cls).toBe('red');
+  });
+
+  it('still names the lower-rated problem on the tour', () => {
+    expect(day(2, S, 2).problems).toEqual(['gliding_snow']);
+  });
+
+  it('a lower-rated wet or gliding problem still rules out the relief of a minus level', () => {
+    const rate = (gliding: boolean) =>
+      rateTour(
+        mkEntry(cell(HIGH, N, 3, 3, 100)),
+        REGIONS,
+        mkBulletin({
+          level: 2,
+          sub: 'minus',
+          problems: [
+            { type: 'wind_slab', aspects: ['N'], period: 'all_day', level: 2 },
+            ...(gliding ? [{ type: 'gliding_snow' as const, aspects: [], period: 'all_day' as const, level: 1 as const }] : []),
+          ],
+        }),
+      ).cls;
+    expect(rate(false)).toBe('orange');
+    expect(rate(true)).toBe('red');
+  });
+
+  it('slopes outside the core zone stay one reason, whatever lower-rated problem covers part of them', () => {
+    const b = mkBulletin({
+      level: 3,
+      problems: [
+        { ...slab, aspects: [...slab.aspects] },
+        { type: 'gliding_snow', aspects: [], period: 'all_day', hi: 2400, level: 2 },
+      ],
+    });
+    const r = rateTour(mkEntry([...cell(23, S, 2, 2, 60), ...cell(25, S, 2, 2, 60)]), REGIONS, b);
+    expect(r.reasons.map((x) => x.text)).toEqual(['≈120 m of 35–40° S slopes at 2300–2600 m outside the core zone (level 3)']);
+  });
+
+  it('a danger zone given with "no distinct avalanche problem" is a core zone', () => {
+    const b = mkBulletin({
+      level: 2,
+      problems: [{ type: 'no_distinct_avalanche_problem', aspects: ['N'], period: 'all_day', lo: 2000, level: 2 }],
+    });
+    const at = (asp: number, sc: number) => rateTour(mkEntry(cell(HIGH, asp, sc, sc, 100)), REGIONS, b).cls;
+    expect([at(N, 2), at(N, 3)]).toEqual(['orange', 'red']);
+    expect([at(S, 2), at(S, 3)]).toEqual(['green', 'green']);
+  });
+
+  it('the track marks only the core zone of the region’s level', () => {
+    const b = mkBulletin({
+      level: 3,
+      problems: [
+        { ...slab, aspects: [...slab.aspects] },
+        { type: 'gliding_snow', aspects: [], period: 'all_day', level: 2 },
+      ],
+    });
+    const t = mkTrack(3, 1);
+    const expected = t.el.map((e, i) => Math.floor(e / 100) >= 20 && (t.asp[i] < 0 || t.asp[i] <= 1));
+    expect(new Set(expected).size).toBe(2);
+    expect(rateTrack(t, REGIONS, b).core).toEqual(expected);
+  });
+});
+
 describe('tour aggregation (rule 6)', () => {
   const b3 = mkBulletin({ level: 3 });
   it('red when ≥ 45 m red', () => {
