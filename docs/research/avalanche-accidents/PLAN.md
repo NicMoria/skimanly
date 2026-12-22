@@ -1,6 +1,7 @@
 # Plan: learn from past avalanche accidents
 
-Draft, 22 December 2026. Sources, licences and numbers: [SOURCES.md](SOURCES.md).
+22 December 2026. Sources, licences and numbers: [SOURCES.md](SOURCES.md). **Steps 1–5 are done: results in
+[BACKTEST.md](BACKTEST.md).** The rest of this page is the plan as written before, with the outcome noted.
 
 ## Goal
 
@@ -11,7 +12,7 @@ and improve the verdicts.
 
 1. **The app is not clearly too strict.** Of 1,170 recorded tour accidents with enough data, 530 fall where the app shows red,
    377 orange and **263 green**. 26 of the green ones were fatal. (Rough: the slope is only known as a 5° class.)
-2. **The easing on 3− days is not backed by the risk data.** Relative risk inside the core zone, from two published studies
+2. **The easing on 3− days is not backed by the risk data** (outcome: taken back). Relative risk inside the core zone, from two published studies
    multiplied together:
 
    | Slope and level | Relative risk | App colour |
@@ -37,8 +38,9 @@ and improve the verdicts.
 | Option | Not today | Be careful | Favourable |
 |---|---|---|---|
 | Before | 62,710 | 66,032 | 27,777 |
-| A. 2− and 3− eased (on the branch) | 60,897 | 67,845 | 27,777 |
+| A. 2− and 3− eased | 60,897 | 67,845 | 27,777 |
 | B. Only 2− eased | 62,413 | 66,329 | 27,777 |
+| **B, plus short steps with a way around, no relief where the bulletin has no level (on the branch now)** | **62,413** | **66,329** | **27,777** |
 | C. B, plus level 1 as in SLF's chart | 62,413 | 71,242 | 23,130 |
 
 ## Why accidents alone are not enough
@@ -58,7 +60,8 @@ out, as the yardstick, and the accidents as a test.
 | 5. Propose rule changes | One at a time, each with its effect on accidents caught and on tours open | Step 4, and a decision by the owner |
 | 6. Other countries | Austria (LAWIS) first: it has all the fields we need | **Ask Tyrol for permission** |
 
-Steps 1 and 2 can start now. The work stays offline: the app itself gets only fixed rules, no scraping and no black box.
+Open: SLF's archive as data (step 3 now reads the public PDFs), the owner's decision on level 1, and step 6. The work
+stays offline: the app itself gets only fixed rules, no scraping and no black box.
 
 ## Rules for using the results
 

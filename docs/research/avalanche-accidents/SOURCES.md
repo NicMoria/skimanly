@@ -1,6 +1,6 @@
 # Past avalanche accidents: what data exists and how it can be joined
 
-Research and preparation only, 22 December 2026. Nothing here changes the risk engine.
+Research, 22 December 2026. What came out of it, and what changed in the app: [BACKTEST.md](BACKTEST.md).
 
 **checked** = I opened the page or file. **reported** = search result, abstract or memory only.
 "Tour" = backcountry touring. "Core zone" = the aspects *and* elevations named in the bulletin.
@@ -269,7 +269,8 @@ For a decision, not changed by me. Compared with `ARCHITECTURE.md` and `src/lib/
 - **Exposure:** the GPS data in Winkler et al. has almost three times as many points at level 2 as at level 3, and very few at
   level 4. Counts alone would make level 4 look safe (11 tour accidents).
 - **Forecast, not truth:** the danger level is the one forecast. EnviDat .426 holds a re-analysed level for some days.
-- **Avalanche problem:** in no Swiss accident file; only from bulletin PDFs or, since 2023/24, CAAML.
+- **Avalanche problem:** in no Swiss accident file; only from bulletin PDFs or, since 2023/24, CAAML. Now read for
+  2,614 of 2,914 accidents since 2004/05 (`data/accident-bulletins.csv`).
 - **Slope angle:** see section 5.
 - **Definitions differ** between countries, so pooling needs care.
 
@@ -290,6 +291,9 @@ files were only in the temporary session folder and must be downloaded again whe
 |---|---|---|---|
 | `data/slf-accidents-since-1970.csv` | 639,531 | CC BY 4.0 | In the repo |
 | `data/slf-fatal-accidents-since-1936.csv` | 185,227 | CC BY 4.0 | In the repo |
+| `data/accidents-enriched.csv` | about 1 MB | Derived from CC BY 4.0 data (SLF accidents, IMIS), swisstopo open data and facts from SLF bulletins | In the repo |
+| `data/accident-bulletins.csv` | about 0.4 MB | Facts read from SLF bulletins (level, problem, core zone), no bulletin text | In the repo |
+| `slf-stations/by_station/` (251 files) | about 7 GB | CC BY 4.0 | No, large |
 | `envidat/ch_accidents_all_1970_v2.csv` | 614,070 | CC BY 4.0 | No, superseded |
 | `envidat/ch_accidents_fatal_1995.csv` | 48,835 | ODbL/DbCL | Possible; share-alike for derived databases |
 | `envidat/dqc_2001_2020.csv`, `dqc_2020_2023.csv`, `dqc_2023_2024.csv` | 1,100,352 / 428,629 / 190,996 | CC BY-SA | Possible; share-alike |
@@ -309,7 +313,9 @@ files were only in the temporary session folder and must be downloaded again whe
 | `papers/`, `slf-bulletin-samples/` | about 100 MB | mixed or none seen | No |
 
 **Scripts in this folder:** `profile_accidents.py` (sections 2.1 and 4), `sublevel_ratio.py` (section 6), `slope_vs_position.py`
-(section 5), `grm_chart_colours.py` (section 7), `app_table_check.py` (app-table count in section 4, PLAN.md). These
+(section 5), `grm_chart_colours.py` (section 7), `app_table_check.py` (app-table count in section 4, PLAN.md). For BACKTEST.md:
+`accident_bulletins*.py`, `steep-patches.mjs`, `station_days.py`, `enrich_accidents.py`, `steps-from-35.mjs`, `backtest.py`,
+`replay-verdicts.mjs`. These
 numbers came from one-off commands and are not in a script: the coverage counts in 3.1, the comparison with the older fatal set, and in section 5 the
 elevation check, the 8 m radius and the 25 % match after a 100 m shift.
 
@@ -317,6 +323,9 @@ elevation check, the 8 m radius and the 25 % match after a 100 m shift.
 
 - **EnviDat:** robots.txt disallows `/dataset` for crawlers. I fetched 17 hand-picked, published files through their download
   links, with pauses, plus some API calls. Do not crawl it.
+- **SLF bulletin archive:** 1,183 public PDFs, one for almost every accident day since October 2004, were fetched once, at
+  most one request every 0.6 s. robots.txt allows the pages, but I saw no licence there. So only facts (level, problem,
+  elevation, aspects) are kept, no text, and the PDFs are not in the repo. For more days, ask SLF for the data.
 - **data-avalanche.org:** I opened the home page once with curl before reading that its robots.txt bans curl. Nothing else
   was requested.
 - **Not reached:** AINEVA; the LAWIS incident list (HTTP 500); the Open-Meteo archive API (daily limit); one ANENA report
