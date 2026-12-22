@@ -41,7 +41,8 @@ and improve the verdicts.
 | A. 2− and 3− eased | 60,897 | 67,845 | 27,777 |
 | B. Only 2− eased | 62,413 | 66,329 | 27,777 |
 | B, plus short steps with a way around, no relief where the bulletin has no level | 62,413 | 66,329 | 27,777 |
-| **The same, plus each problem at its own danger level (BACKTEST.md, section 6; now)** | **57,235** | **70,460** | **28,881** |
+| The same, plus each problem at its own danger level (BACKTEST.md, section 6) | 57,235 | 70,460 | 28,881 |
+| **The same, plus up to 100 m of steep ground beside the route at effective level 1 (now)** | **57,235** | **68,228** | **31,052** |
 | C. B, plus level 1 as in SLF's chart | 62,413 | 71,242 | 23,130 |
 
 ## Why accidents alone are not enough

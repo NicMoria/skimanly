@@ -47,6 +47,8 @@ Requires Node 22. No API keys are needed for the map, tours, bulletin, weather o
 | `GUIDE_ENABLED` | Set to `1` to switch the AI guide on. Off by default: the button is hidden and `/api/guide` refuses requests. |
 | `ANTHROPIC_API_KEY` | Needed with `GUIDE_ENABLED=1`. Set a monthly spend limit on the Anthropic workspace first. |
 | `GUIDE_DAILY_CAP` | Max AI-guide requests per server instance per day (default 300). |
+| `GARMIN_PERSONAL_API_KEY` | For `/my-tours`: the owner's own Garmin key, from <https://connect.garmin.com/app/settings/personalApiToken> (expires after at most a year). |
+| `MY_TOURS_PASSWORD` | Needed with the Garmin key: password for `/my-tours`, at least 12 characters. Not the Garmin password. Changing it signs every device out. |
 
 ## Rebuilding the tour data
 

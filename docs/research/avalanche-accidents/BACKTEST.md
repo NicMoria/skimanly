@@ -130,7 +130,7 @@ worse (odds at most about 1), in the winters before and after 2014, and SLF's me
 | Rule loosened | Freed tours against the milder class | Before / from 2014 | Result |
 |---|---|---|---|
 | **A problem below the region's level no longer makes a core zone of that level** (343 accidents) | red → orange **0.93 (0.60–1.46)**, orange → green **0.57 (0.23–1.40)** | 1.00 / 0.89, 0.86 / 0.32 | **In.** SLF's own wording |
-| Steep ground beside the route, up to 100 m, at effective level 1 | 0.52 (0.13–1.98) | 0.74 / 0.38 | Not in: SLF says to look at the "vicinity of tracks" at levels 1–2. Owner's decision |
+| Steep ground beside the route, up to 100 m, at effective level 1 | 0.52 (0.13–1.98) | 0.74 / 0.38 | **In, by the owner's decision,** although SLF says to look at the "vicinity of tracks" at levels 1–2. Built stricter than tested: not near old, wet or gliding snow |
 | Orange from 45 m instead of 30 m | 1.05 (0.53–2.08) | 1.65 / 0.49 | No: fails on the older winters |
 | Orange from 100 m | 1.84 (1.26–2.69) | 1.84 / 1.84 | No |
 | Red from 100 m instead of 45 m | 1.46 (1.14–1.87) | 1.16 / 1.63 | No |

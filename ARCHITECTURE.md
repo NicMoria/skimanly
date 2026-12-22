@@ -28,6 +28,7 @@ run time
                  ICON-CH2 forecast new snow, or SLF's bulletin new snow per region spread by height.
                  Display only: never an input to rateTour / rateTrack or any verdict)
   /api/guide    (Claude briefing; OFF unless GUIDE_ENABLED=1 and ANTHROPIC_API_KEY are set)
+  /api/my-tours (the owner's Garmin tours; OFF unless GARMIN_PERSONAL_API_KEY and MY_TOURS_PASSWORD are set)
 ```
 The browser only gets the slim index (`public/data/tours-index.json`, no terrain fingerprint `f`, no crossed
 regions `rr`); the full index stays on the server. While `/api/ratings` and `/api/bulletin` disagree on the
@@ -108,9 +109,14 @@ Per terrain cell (fingerprint group or track sample) with region r, elevation e,
    how steep the route itself goes: L → class 1 (≤35°), WS → 2 (≤40°), ZS → 3 (≤45°), S → 4 (≤50°),
    SS/AS/EX/unknown → 5 (no cap). Where sc > cap **and the cell's level L ≤ 3**, the cell is rated at the capped
    class: red there stays red; otherwise the cell is **orange** ("right beside 40–50° N slopes … stay on the gentle
-   line, off and away from them") — never green — and if the uncapped cell would have been red, `wasRed` keeps
+   line, off and away from them"), and if the uncapped cell would have been red, `wasRed` keeps
    the whole tour at least orange (the same flag as for `minus` metres). From level 4 there is no relief: large avalanches from the slopes beside a route
    reach it.
+5c. **Short stretches beside the route** (`BESIDE_METERS` 100). 'beside' cells at effective level 1 (level 1, or level 2
+   outside the core zone), at most 100 m in total, don't count towards the 30 m of rule 6: the tour can be green. The
+   reason text, `orangeM` and the colour on the map stay. Not in the zone of an old-snow, wet-snow or gliding problem
+   (`NO_RELIEF`). SLF's leaflet says to look at the "vicinity of tracks" at levels 1–2, so this is milder than SLF's
+   method; the owner decided it on 22 December 2026, on the data in BACKTEST.md, section 6.
 6. Tour: redM / orangeM = summed metres. cls = red if any L5, or redM ≥ 45; orange if redM > 0, wasRed, orangeM ≥ 30 or max L ≥ 4; else green. Summit-region bulletin decides L for tours whose fingerprint is empty (no ≥30° terrain nearby). **Regions crossed** (`rr`, flat `[regionIdx, minBand, maxBand]` groups of 100 m bands) also raise the tour level, so a level-4/5 region crossed only on gentle terrain still makes the tour orange/red and its bulletin is listed.
    `rateTour` (index fingerprint) and `rateTrack` (full track) must agree; `index-consistency.test.ts` checks it on the real data.
 6b. **Short steep steps with a way around** (`isStep`, `STEP_METERS` 130). One short step you can walk around is not the
@@ -633,3 +639,24 @@ invent thin snow.
 - AWS Terrain Tiles: `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png` (3D terrain and
   hillshade; z10 for the snow grid's heights and the snow map's tap card).
 Note: Next.js' fetch data cache refuses items > 2 MB → fetch big upstream payloads with `cache: 'no-store'` and cache OUR compact response at the CDN with `Cache-Control: public, s-maxage=…, stale-while-revalidate=…`.
+
+## Garmin
+
+**Route to the watch** (`WatchSheet.tsx`, `lib/share-file.ts`). Garmin gives its Courses API only to business partners, so
+the app hands the GPX file over the way Garmin documents for everyone: share sheet → Garmin Connect → Send to Device. Safari
+can share a GPX file; where the browser can't (Android Chrome, computers) the button downloads it.
+
+**My tours** (`/my-tours`, `lib/server/garmin.ts`, `lib/server/my-tours-auth.ts`). The owner's ski tours from the Garmin
+Connect Personal API (<https://developer.garmin.com/gc-developer-program/personal/personal-api/>): key → 24 h access token →
+activity list, read-only.
+
+- Garmin's terms allow the key for its owner only. So the page is off without a key and a password of ≥ 12 characters, the key
+  and token never leave the server, and answers are `no-store` and hold only the fields of `MyTour`.
+- Session: signed expiry time in an HttpOnly, Secure, SameSite=Strict cookie for `/api/my-tours`, 30 days. The signing key comes
+  from the password (scrypt), so a new password ends every session. 5 tries per address in 15 minutes, 30 per hour in total;
+  these counters are per server instance.
+- Garmin documents no list of activity types. A type with "backcountry" is a ski tour; other types count from November to May if
+  they fit a tour of the app, except runs, rides and lift skiing.
+- "Probably <summit>": same start (800 m) and highest point (60 m), only if exactly one summit fits. With 200 m and 20 m of noise
+  that names half of the tours, all of them right; someone who turned around early can still get another summit's name.
+- `GARMIN_PERSONAL_API_BASE_URL` points it at a stand-in for tests.

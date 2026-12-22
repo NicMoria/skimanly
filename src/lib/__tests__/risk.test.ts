@@ -656,6 +656,55 @@ describe('SAC grade bounds the steepness of the route itself (steep terrain besi
   });
 });
 
+describe('short stretches of steep ground beside the route on low-danger days (rule 5c)', () => {
+  const b1 = mkBulletin({ level: 1 });
+  const rate = (f: number[], b: BulletinSummary = b1, d = 'WS-') => rateTour(mkEntry(f, { d }), REGIONS, b);
+  /** `m` metres of a WS- line drawn on 45–50° ground: the route passes beside it. */
+  const beside = (m: number, band = HIGH, asp = S) => cell(band, asp, 4, 4, m);
+
+  it('up to 100 m at level 1 is favourable, and the warning stays on the tour', () => {
+    const r = rate(beside(100));
+    expect(r).toMatchObject({ cls: 'green', orangeM: 100, redM: 0 });
+    expect(r.reasons[0]).toMatchObject({ severity: 'orange' });
+    expect(r.reasons[0].text).toMatch(/^Short section: ≈100 m right beside 45–50° S slopes .*stay on the gentle line, off and away from them/);
+  });
+
+  it('more than 100 m, also in several stretches, is still "Be careful"', () => {
+    expect(rate(beside(101)).cls).toBe('orange');
+    expect(rate([...beside(60), ...beside(60, LOW)]).cls).toBe('orange');
+  });
+
+  it('counts at level 2 outside the core zone, not inside it, and never from level 3', () => {
+    const b2 = mkBulletin({ level: 2 });
+    expect(rate(beside(60), b2).cls).toBe('green');
+    expect(rate(beside(60, HIGH, N), b2).cls).toBe('orange');
+    expect(rate(beside(60), mkBulletin({ level: 3 })).cls).toBe('orange');
+  });
+
+  it('steep ground the route itself goes over still counts from 30 m', () => {
+    expect(rate(cell(HIGH, S, 4, 4, 40), b1, 'S').cls).toBe('orange');
+    expect(rate([...beside(60), ...cell(LOW, S, 3, 3, 40)], mkBulletin({ level: 1, sub: 'plus' }), 'ZS').cls).toBe('orange');
+  });
+
+  it.each(['persistent_weak_layers', 'wet_snow', 'gliding_snow'] as const)('not where %s is the problem', (type) => {
+    const b = mkBulletin({ level: 1, problems: [{ type, aspects: [], period: 'all_day', level: 1 }] });
+    expect(rate(beside(60), b).cls).toBe('orange');
+  });
+
+  it('list and detail view agree, and the map still marks the spot', () => {
+    const detail = mkTrack(7, 1, 120);
+    detail.difficulty = 'WS-';
+    detail.sc = detail.sc.map(() => 0);
+    detail.nc = detail.nc.map(() => 0);
+    detail.sc[40] = detail.nc[40] = 4;
+    detail.asp[40] = S;
+    const t = rateTrack(detail, REGIONS, b1);
+    expect(t.risk.cls).toBe('green');
+    expect(rateTour(entryFromDetail(detail, REGIONS, fingerprintFromDetail(detail)), REGIONS, b1)).toEqual(t.risk);
+    expect(t.samples[40]).toBe('orange');
+  });
+});
+
 describe('regions crossed on gentle terrain (TourIndexEntry.rr)', () => {
   const two = (approach: DangerLevel): BulletinSummary => {
     const a = mkBulletin({ regions: ['CH-A'], level: 2 });

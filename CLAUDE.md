@@ -28,7 +28,7 @@ npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) →
 - `src/lib/risk.ts` — the risk engine (pure, isomorphic). `rateTour` (index fingerprint) and `rateTrack` (full
   track) must always agree; `index-consistency.test.ts` proves it on the real data.
 - `src/lib/server/*` — upstream fetchers with in-process memo; `src/app/api/*` — thin route handlers
-  (`bulletin`, `ratings`, `weather`, `snow`, `geocode`, `guide`). Route files may only export Next's allowed names
+  (`bulletin`, `ratings`, `weather`, `snow`, `geocode`, `guide`, `my-tours`). Route files may only export Next's allowed names
   (GET/POST, `dynamic`, `maxDuration`…); helpers live in `src/lib/server`.
 - `src/components/SkitourApp.tsx` wires the app; `map/TourMap.tsx` + `map/style.ts` own the MapLibre style (built
   once; props only toggle visibility/data).
@@ -49,4 +49,5 @@ npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) →
 ## Environment
 
 The AI guide is **off** unless `GUIDE_ENABLED=1` **and** `ANTHROPIC_API_KEY` are set (both optional);
-`GUIDE_DAILY_CAP` (optional). All map/data APIs are keyless.
+`GUIDE_DAILY_CAP` (optional). `/my-tours` (the owner's Garmin tours) is **off** unless `GARMIN_PERSONAL_API_KEY` **and**
+`MY_TOURS_PASSWORD` (≥ 12 characters) are set. All map/data APIs are keyless.

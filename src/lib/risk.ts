@@ -99,6 +99,11 @@ export const RED_METERS = 45;
 /** Tour is orange when at least this many metres are rated orange (any red metres also make it orange). */
 export const ORANGE_METERS = 30;
 /**
+ * Rule 5c: steep ground beside the route (kind 'beside') at effective level 1 doesn't make a tour "Be careful" up to
+ * this many metres in total. The warning and the map colour stay.
+ */
+const BESIDE_METERS = 100;
+/**
  * Rule 6b: a tour whose only red metres are avoidable steps (TourDetail.st, at most two per tour), at most this many in
  * total, is orange instead of red. More than that is exposure one after another: red.
  */
@@ -521,7 +526,7 @@ interface RouteCell {
 /**
  * Evaluate a cell of a route whose grade caps its own steepness at `cap` (gradeSlopeCap). Where the mapped
  * line touches steeper terrain (scMap > cap), the route is rated at the capped class; the steeper terrain beside
- * it can lower 'red' only to 'orange' — never to green — and is reported as kind 'beside'. Danger level ≤ 3 only.
+ * it can lower 'red' only to 'orange', and is reported as kind 'beside'. Danger level ≤ 3 only.
  * The two reliefs do not add up: a capped class that is orange only because of a "minus" level counts as red here.
  * rated: today's bulletin has a level for the cell. Without one it is rated with the base bulletin, whose "minus" says
  * nothing about this place: no relief from it.
@@ -832,6 +837,7 @@ function rateCells(
 
   let redM = 0;
   let orangeM = 0;
+  let besideM = 0; // part of orangeM that rule 5c may forgive
   let maxClassAll = 0;
   let anyCell = false;
   let wasRed = false;
@@ -916,7 +922,11 @@ function rateCells(
 
       if (rcell.wasRed) wasRed = true;
       if (rcell.cls === 'red') redM += meters;
-      else if (rcell.cls === 'orange') orangeM += meters;
+      else if (rcell.cls === 'orange') {
+        orangeM += meters;
+        // Not near old, wet or gliding snow: those avalanches also reach a route that keeps off the steep ground.
+        if (rcell.kind === 'beside' && r.le === 1 && !r.types.some((t) => NO_RELIEF.has(t))) besideM += meters;
+      }
       else continue;
 
       const { gid, kind } = rcell;
@@ -964,10 +974,11 @@ function rateCells(
   }
   const onlySteps = stepM > 0 && redM - stepM < STEP_SLACK && redM <= STEP_METERS;
 
-  // Rule 6.
+  // Rule 6, with rule 5c.
+  const cautionM = besideM <= BESIDE_METERS ? orangeM - besideM : orangeM;
   let cls: RiskClass;
   if (level >= 5 || (redM >= RED_METERS && !onlySteps)) cls = 'red';
-  else if (redM > 0 || wasRed || orangeM >= ORANGE_METERS || level >= 4) cls = 'orange';
+  else if (redM > 0 || wasRed || cautionM >= ORANGE_METERS || level >= 4) cls = 'orange';
   else cls = 'green';
   // Rule 1: would be green, but part of the route is not covered by today's bulletin → no verdict. The reasons
   // below are still built as for a green tour (short steep sections, start early), minus the "fits today's level" line.
@@ -1013,7 +1024,7 @@ function rateCells(
     for (let i = 0, n = 0; i < created.length && n < room; i++) {
       const g = created[i];
       if (g.kind === 'extreme') continue; // covered by the level-5 reason
-      // A favourable tour may still have short sections (< ORANGE_METERS) over the caution limit: show them as such.
+      // A favourable tour may still have short sections (< ORANGE_METERS, or rule 5c) over the caution limit: show them as such.
       reasons.push({ severity: cls === 'green' ? g.cls : capSeverity(g.cls, cls), text: groupText(g, cls, onlySteps) });
       n++;
     }
