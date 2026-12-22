@@ -1,4 +1,4 @@
-# Skimanly — Swiss ski tours with today's avalanche picture
+# Shredtopia — Swiss ski tours with today's avalanche picture
 
 A phone-first map of ~3,200 Swiss ski tours. Every tour is checked against **today's SLF avalanche bulletin**,
 the terrain it crosses, the weather and the snow, and gets a plain verdict:

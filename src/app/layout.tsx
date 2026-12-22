@@ -4,14 +4,14 @@ import './globals.css';
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://skimanly.com'),
-  title: 'Skimanly — Swiss ski tours & avalanche risk',
+  title: 'Shredtopia — Swiss ski tours & avalanche risk',
   description:
     'Swiss ski tours rated against today’s SLF avalanche bulletin and the terrain, with live weather and snow.',
-  applicationName: 'Skimanly',
+  applicationName: 'Shredtopia',
   manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
-    title: 'Skimanly',
+    title: 'Shredtopia',
     statusBarStyle: 'default',
   },
   icons: {
@@ -20,10 +20,10 @@ export const metadata: Metadata = {
   },
   formatDetection: { telephone: false },
   openGraph: {
-    title: 'Skimanly — Swiss ski tours & avalanche risk',
+    title: 'Shredtopia — Swiss ski tours & avalanche risk',
     description: 'Swiss ski tours rated against today’s SLF avalanche bulletin and the terrain.',
     url: 'https://skimanly.com',
-    siteName: 'Skimanly',
+    siteName: 'Shredtopia',
     type: 'website',
   },
 };

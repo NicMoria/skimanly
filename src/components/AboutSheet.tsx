@@ -71,7 +71,7 @@ const SOURCES: { name: string; what: string; href: string; licence?: string }[] 
 
 export default function AboutSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
-    <Modal open={open} onClose={onClose} title="About Skimanly" wide>
+    <Modal open={open} onClose={onClose} title="About Shredtopia" wide>
       <div className="space-y-6 text-[15px] leading-relaxed text-slate-700">
         <p>
           Every tour is checked against today’s SLF avalanche bulletin and the terrain it crosses. The

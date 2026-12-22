@@ -32,7 +32,7 @@ describe('gpx', () => {
 
   it('produces GPX 1.1 with metadata, start/summit waypoints and a track with elevations', () => {
     const gpx = tourToGpx(detail);
-    expect(gpx.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Skimanly"')).toBe(true);
+    expect(gpx.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Shredtopia"')).toBe(true);
     expect(gpx).toContain('<name>Wildhorn &amp; Co &lt;Test&gt; – Von der Iffigenalp über &quot;Chilchli&quot;</name>');
     expect(gpx).toContain('<wpt lat="46.3889" lon="7.4167">\n    <ele>1584</ele>\n    <name>Iffigenalp</name>');
     expect(gpx).toContain('<wpt lat="46.354755" lon="7.360816">\n    <ele>3248</ele>\n    <name>Wildhorn</name>');

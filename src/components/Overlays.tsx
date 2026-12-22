@@ -125,7 +125,7 @@ export function Toast({ toast }: { toast: ToastMsg | null }) {
 export function BrandMark() {
   return (
     <span className="inline-flex items-center gap-1.5 text-[15px] font-semibold tracking-[-0.01em] text-slate-900">
-      <Mountain size={18} strokeWidth={2.2} aria-hidden /> Skimanly
+      <Mountain size={18} strokeWidth={2.2} aria-hidden /> Shredtopia
     </span>
   );
 }

@@ -1,4 +1,4 @@
-# Skimanly — project notes for Claude
+# Shredtopia — project notes for Claude
 
 Phone-first Swiss ski-touring guide: ~3,200 static, pre-analysed tours + live SLF avalanche bulletin, Open-Meteo
 weather and SLF snow stations → a per-tour verdict (Favourable / Be careful / Not today). Production: skimanly.com

@@ -6,7 +6,7 @@
  * an observer on <head> puts it back whenever something else changes it, until the next title is set (or none).
  */
 
-export const DEFAULT_TITLE = 'Skimanly — Swiss ski tours & avalanche risk';
+export const DEFAULT_TITLE = 'Shredtopia — Swiss ski tours & avalanche risk';
 
 /**
  * What `document.title` reads back for `s`: the HTML spec's getter strips and collapses ASCII whitespace. Comparing
@@ -16,10 +16,10 @@ export function titleText(s: string): string {
   return s.replace(/[\t\n\f\r ]+/g, ' ').trim();
 }
 
-/** "Conterser Schwendi — Skimanly", or the default without a tour. Whitespace in the name is collapsed. */
+/** "Conterser Schwendi — Shredtopia", or the default without a tour. Whitespace in the name is collapsed. */
 export function tourTitle(name: string | null | undefined): string {
   const n = (name ?? '').replace(/\s+/g, ' ').trim();
-  return n ? `${n} — Skimanly` : DEFAULT_TITLE;
+  return n ? `${n} — Shredtopia` : DEFAULT_TITLE;
 }
 
 /** The bits of `document` this needs (a fake in tests). */

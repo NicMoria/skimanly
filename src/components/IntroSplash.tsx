@@ -124,7 +124,7 @@ export default function IntroSplash() {
       </svg>
 
       <div className="intro-word">
-        <div className="intro-name">Skimanly</div>
+        <div className="intro-name">Shredtopia</div>
         <svg className="intro-underline" viewBox="0 0 240 12" fill="none" preserveAspectRatio="none">
           <path d="M2 8 C 70 2, 150 2, 238 7" pathLength={1} stroke="#FFFFFF" strokeWidth={3} strokeLinecap="round" />
         </svg>

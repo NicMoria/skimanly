@@ -153,7 +153,7 @@ html.intro-off .intro {
 }
 .intro-name {
   padding: 0 0.14em;
-  font-size: clamp(44px, 14vw, 68px);
+  font-size: clamp(34px, 11.3vw, 54px);
   font-style: italic;
   font-weight: 900;
   line-height: 1;

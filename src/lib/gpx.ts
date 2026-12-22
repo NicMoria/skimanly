@@ -71,7 +71,7 @@ export function tourToGpx(detail: TourDetail, opts: { turnaround?: boolean } = {
 
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<gpx version="1.1" creator="Skimanly" xmlns="http://www.topografix.com/GPX/1/1" ` +
+    `<gpx version="1.1" creator="Shredtopia" xmlns="http://www.topografix.com/GPX/1/1" ` +
     `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
     `xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n` +
     `  <metadata>\n` +

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Skimanly — the snow map's fixed raster (offline build, run rarely: the grid only changes if the SLF regions or a
+ * Shredtopia — the snow map's fixed raster (offline build, run rarely: the grid only changes if the SLF regions or a
  * MeteoSwiss model grid change).
  *
  * Writes src/data/snowgrid/ exactly in the format documented in src/lib/server/snowgrid.ts:

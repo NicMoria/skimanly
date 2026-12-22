@@ -18,7 +18,7 @@ function fakeObserver() {
 
 describe('tab title', () => {
   it('names the tour, or the default without one', () => {
-    expect(tourTitle('Conterser Schwendi')).toBe('Conterser Schwendi — Skimanly');
+    expect(tourTitle('Conterser Schwendi')).toBe('Conterser Schwendi — Shredtopia');
     expect(tourTitle(null)).toBe(DEFAULT_TITLE);
     expect(tourTitle('  ')).toBe(DEFAULT_TITLE);
   });
@@ -26,11 +26,11 @@ describe('tab title', () => {
   it('puts the tour title back when streamed metadata writes the default over it', () => {
     const doc = { title: DEFAULT_TITLE, head: {} };
     const o = fakeObserver();
-    const stop = holdTitle('Conterser Schwendi — Skimanly', doc, o.Obs);
-    expect(doc.title).toBe('Conterser Schwendi — Skimanly');
+    const stop = holdTitle('Conterser Schwendi — Shredtopia', doc, o.Obs);
+    expect(doc.title).toBe('Conterser Schwendi — Shredtopia');
     doc.title = DEFAULT_TITLE; // Next's metadata <title> arrives
     o.fire();
-    expect(doc.title).toBe('Conterser Schwendi — Skimanly');
+    expect(doc.title).toBe('Conterser Schwendi — Shredtopia');
     stop();
     expect(o.count()).toBe(0);
     doc.title = DEFAULT_TITLE;
@@ -41,7 +41,7 @@ describe('tab title', () => {
   it('the next title replaces the held one (one observer at a time)', () => {
     const doc = { title: '', head: {} };
     const o = fakeObserver();
-    const stopA = holdTitle('A — Skimanly', doc, o.Obs);
+    const stopA = holdTitle('A — Shredtopia', doc, o.Obs);
     stopA();
     const stopB = holdTitle(DEFAULT_TITLE, doc, o.Obs);
     expect(doc.title).toBe(DEFAULT_TITLE);
@@ -51,8 +51,8 @@ describe('tab title', () => {
 
   it('without MutationObserver it only sets the title', () => {
     const doc = { title: '', head: {} };
-    const stop = holdTitle('A — Skimanly', doc, undefined);
-    expect(doc.title).toBe('A — Skimanly');
+    const stop = holdTitle('A — Shredtopia', doc, undefined);
+    expect(doc.title).toBe('A — Shredtopia');
     stop();
   });
 });
@@ -111,13 +111,13 @@ const flush = async (n = 200) => {
 
 describe('tab title against a spec-like document.title', () => {
   it('collapses whitespace in the name', () => {
-    expect(tourTitle('Piz  Buin')).toBe('Piz Buin — Skimanly');
-    expect(tourTitle('Piz\tBuin\n')).toBe('Piz Buin — Skimanly');
+    expect(tourTitle('Piz  Buin')).toBe('Piz Buin — Shredtopia');
+    expect(tourTitle('Piz\tBuin\n')).toBe('Piz Buin — Shredtopia');
     expect(titleText('  A \t B  ')).toBe('A B');
   });
 
   it('settles with a run of spaces, tabs or newlines in the title (it used to loop forever)', async () => {
-    for (const raw of ['Piz  Buin — Skimanly', 'Piz\tBuin — Skimanly', ' Piz Buin\n— Skimanly ']) {
+    for (const raw of ['Piz  Buin — Shredtopia', 'Piz\tBuin — Shredtopia', ' Piz Buin\n— Shredtopia ']) {
       const d = specDom();
       const stop = holdTitle(raw, d.doc, d.Obs);
       await flush();
@@ -134,7 +134,7 @@ describe('tab title against a spec-like document.title', () => {
 
   it('gives up after a few put-backs when something keeps rewriting the title', async () => {
     const d = specDom();
-    holdTitle('Piz Buin — Skimanly', d.doc, d.Obs);
+    holdTitle('Piz Buin — Shredtopia', d.doc, d.Obs);
     await flush();
     for (let i = 0; i < 20; i++) {
       d.write(`Other ${i}`);

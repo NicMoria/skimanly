@@ -1006,7 +1006,7 @@ export default function SkitourApp() {
     const text = `${isSection ? info.name : `${info.name} (${info.summitEl} m)`}${verdict ? `: ${verdict} with ${which}` : ''}`;
     if (navigator.share) {
       try {
-        await navigator.share({ title: `${info.name} — Skimanly`, text, url });
+        await navigator.share({ title: `${info.name} — Shredtopia`, text, url });
         return;
       } catch (e) {
         if ((e as Error)?.name === 'AbortError') return;
