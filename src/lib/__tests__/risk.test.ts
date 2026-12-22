@@ -101,21 +101,22 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
     expect(one(3, S, 1, 1, 'plus')).toBe('orange'); // outside core: Le 2+ → orange from class 1
   });
 
-  it('subdivision minus raises the red threshold by one class at levels 2 and 3 (SLF chart, left side of the column)', () => {
-    // 3−: 35–40° is orange, 40° and steeper stays red
-    expect(one(3, N, 2, 2, 'minus')).toBe('orange');
-    expect(one(3, N, 2, 2, 'neutral')).toBe('red');
-    expect(one(3, N, 2, 2)).toBe('red'); // no subdivision published: no relief
-    expect(one(3, N, 3, 3, 'minus')).toBe('red');
+  it('subdivision minus raises the red threshold by one class at level 2 (SLF chart, left side of the column)', () => {
     // 2−: 40–45° is orange, 45° and steeper stays red
     expect(one(2, N, 3, 3, 'minus')).toBe('orange');
+    expect(one(2, N, 3, 3, 'neutral')).toBe('red');
+    expect(one(2, N, 3, 3)).toBe('red'); // no subdivision published: no relief
     expect(one(2, N, 4, 4, 'minus')).toBe('red');
-    // outside the core zone 3− counts as 2−
-    expect(one(3, S, 3, 3, 'minus')).toBe('orange');
-    expect(one(3, S, 4, 4, 'minus')).toBe('red');
   });
 
-  it('subdivision minus never makes anything green: a 3− is still a level 3', () => {
+  it('subdivision minus gives no relief at level 3: the accident data does not support it', () => {
+    // docs/research/avalanche-accidents/BACKTEST.md: 3− slopes of 35–40° are as risky as the red ones at level 2
+    expect(one(3, N, 2, 2, 'minus')).toBe('red');
+    expect(one(3, N, 3, 3, 'minus')).toBe('red');
+    expect(one(3, S, 3, 3, 'minus')).toBe('red'); // outside the core zone too
+  });
+
+  it('subdivision minus never makes anything green', () => {
     expect(one(3, N, 1, 1, 'minus')).toBe('orange');
     expect(one(3, N, 0, 2, 'minus')).toBe('orange');
     expect(one(2, N, 2, 2, 'minus')).toBe('orange');
@@ -127,7 +128,7 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
               const minus = one(level, asp, sc, nc, 'minus', band);
               const neutral = one(level, asp, sc, nc, 'neutral', band);
               // the only change allowed is red → orange
-              if (minus !== neutral) expect([level <= 3, neutral, minus]).toEqual([true, 'red', 'orange']);
+              if (minus !== neutral) expect([level <= 2, neutral, minus]).toEqual([true, 'red', 'orange']);
             }
   });
 
@@ -139,14 +140,14 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
   it('subdivision minus gives no relief where an old-snow, wet-snow or gliding problem applies', () => {
     for (const type of ['persistent_weak_layers', 'wet_snow', 'gliding_snow'] as const) {
       const b = mkBulletin({
-        level: 3,
+        level: 2,
         sub: 'minus',
         problems: [
           { type: 'wind_slab', aspects: ['N', 'NE'], period: 'all_day', lo: 2000 },
           { type, aspects: ['N'], period: 'all_day', lo: 2400 },
         ],
       });
-      const at = (asp: number, band: number) => rateTour(mkEntry(cell(band, asp, 2, 2, 100)), REGIONS, b).cls;
+      const at = (asp: number, band: number) => rateTour(mkEntry(cell(band, asp, 3, 3, 100)), REGIONS, b).cls;
       expect(at(N, HIGH)).toBe('red'); // inside that problem's zone
       expect(at(-1, HIGH)).toBe('red'); // unknown aspect: may be inside it
       expect(at(1, HIGH)).toBe('orange'); // NE: only the wind slab applies
@@ -154,34 +155,42 @@ describe('GRM threshold table (rule 5), 100 m cells', () => {
     }
   });
 
+  it('subdivision minus gives no relief where today’s bulletin has no level', () => {
+    const f = cell(HIGH, N, 3, 3, 100, 1);
+    const at = (regions: string[]) => rateTour(mkEntry(f), [REGION, 'CH-NEXT'], mkBulletin({ level: 2, sub: 'minus', regions }));
+    expect(at([REGION, 'CH-NEXT']).cls).toBe('orange');
+    expect(at([REGION])).toMatchObject({ cls: 'red', redM: 100 });
+    expect(at([REGION]).reasons[0].text).not.toContain('upper limit');
+  });
+
   it('subdivision minus never makes a tour favourable, however short the eased section is', () => {
     for (const m of [1, 10, 29, 30, 44, 45, 500])
-      for (const [level, sc] of [[3, 2], [2, 3]] as [DangerLevel, number][]) {
-        const f = cell(HIGH, N, sc, sc, m);
-        expect(rateTour(mkEntry(f), REGIONS, mkBulletin({ level, sub: 'minus' })).cls).toBe('orange');
-        // same where the grade caps the route below the mapped slope (WS → 35–40°)
-        expect(rateTour(mkEntry(f, { d: 'WS' }), REGIONS, mkBulletin({ level, sub: 'minus' })).cls).toBe('orange');
+      {
+        const f = cell(HIGH, N, 3, 3, m);
+        expect(rateTour(mkEntry(f), REGIONS, mkBulletin({ level: 2, sub: 'minus' })).cls).toBe('orange');
+        // same where the grade caps the route below the mapped slope (ZS → 40–45°)
+        expect(rateTour(mkEntry(f, { d: 'ZS' }), REGIONS, mkBulletin({ level: 2, sub: 'minus' })).cls).toBe('orange');
       }
   });
 
   it('subdivision minus does not add to the relief from the SAC grade', () => {
-    // WS goes up to 35–40°; the mapped line touches 40–45°. At level 3 that is red, and at 3− it stays red.
-    const f = cell(HIGH, N, 3, 3, 100);
-    const at = (sub: DangerSubdivision) => rateTour(mkEntry(f, { d: 'WS' }), REGIONS, mkBulletin({ level: 3, sub }));
+    // ZS goes up to 40–45°; the mapped line touches 45–50°. At level 2 that is red, and at 2− it stays red.
+    const f = cell(HIGH, N, 4, 4, 100);
+    const at = (sub: DangerSubdivision) => rateTour(mkEntry(f, { d: 'ZS' }), REGIONS, mkBulletin({ level: 2, sub }));
     expect(at('neutral').cls).toBe('red');
     expect(at('minus').cls).toBe('red');
     expect(at('minus').redM).toBe(100);
   });
 
   it('says so when a section is only orange because of the minus', () => {
-    const r = rateTour(mkEntry(cell(HIGH, N, 2, 2, 200)), REGIONS, mkBulletin({ level: 3, sub: 'minus' }));
+    const r = rateTour(mkEntry(cell(HIGH, N, 3, 3, 200)), REGIONS, mkBulletin({ level: 2, sub: 'minus' }));
     expect(r.cls).toBe('orange');
     expect(r.redM).toBe(0);
     expect(r.orangeM).toBe(200);
-    expect(r.reasons[0].text).toContain('level 3−');
+    expect(r.reasons[0].text).toContain('level 2−');
     expect(r.reasons[0].text).toMatch(/at the upper limit for a “−” level/);
     // sections that would be orange anyway don't say it
-    const plain = rateTour(mkEntry(cell(HIGH, N, 1, 1, 200)), REGIONS, mkBulletin({ level: 3, sub: 'minus' }));
+    const plain = rateTour(mkEntry(cell(HIGH, N, 2, 2, 200)), REGIONS, mkBulletin({ level: 2, sub: 'minus' }));
     expect(plain.reasons[0].text).not.toContain('upper limit');
   });
 

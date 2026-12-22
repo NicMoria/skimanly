@@ -147,14 +147,22 @@ export default function AboutSheet({ open, onClose }: { open: boolean; onClose: 
             </table>
           </div>
           <p className="mt-3">
-            A “+” level (e.g. 3+) lowers the caution limit by one class. A “−” level (2− or 3−) raises the{' '}
-            <em>Not today</em> limit by one class, but never makes a tour <em>Favourable</em>. It doesn’t count
-            where old snow, wet snow or gliding snow is the problem.
+            A “+” level (e.g. 3+) lowers the caution limit by one class. A 2− raises the <em>Not today</em> limit by
+            one class, but never makes a tour <em>Favourable</em>. A 3− counts like any other 3.
           </p>
           <p className="mt-3">
             A tour is <em>Not today</em> when about 45 m or more of it falls in the right-hand column, or at
             level 5. It is <em>Be careful</em> when any of it does, when about 30 m or more falls in the middle
             column, or at level 4.
+          </p>
+          <p className="mt-3">
+            One short steep step is not the same as one steep slope after another. At level 1 and 2, a tour whose
+            only <em>Not today</em> parts are one or two short steps (up to ~65 m each) that the map shows a way
+            around is <em>Be careful</em>: take that way, or turn back. From level 3 this doesn’t count, because
+            avalanches can start far away from you.
+          </p>
+          <p className="mt-3">
+            The 2− and short-step rules don’t count where old snow, wet snow or gliding snow is the problem.
           </p>
           <p className="mt-3">
             The mapped route lines are accurate to about 10–20 m. So the route’s SAC grade sets how steep the

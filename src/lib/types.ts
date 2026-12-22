@@ -84,6 +84,12 @@ export interface TourIndexEntry {
    */
   rr?: number[];
   /**
+   * Avoidable steep steps of the track (TourDetail.st), as flat groups of 6 sorted like `f`:
+   * [regionIdx, elevBand, aspectIdx, sc, st, metres]. These metres are part of `f` too. Omitted when the track has none
+   * (then every steep metre counts in full). Only in the server-side full index.
+   */
+  fs?: number[];
+  /**
    * 1 = a network section: a swisstopo ski-route line without an SAC description, grade or time.
    * Sections are not tours: they live in /data/tour-lines.json, never in the tour list, and open from the map.
    */
@@ -134,6 +140,11 @@ export interface TourDetail {
   sc: SlopeClass[]; // slope class on track (~20 m)
   nc: SlopeClass[]; // slope class near track (~75 m)
   ri: number[]; // region index into TourIndexFile.regions, -1 outside
+  /**
+   * Avoidable steep steps (scripts/steep-steps.mjs): 0 = none, else the lowest slope class T (3–5) at which the sample is
+   * on a short, isolated step with a way around it over ground below class T. Omitted when the track has none.
+   */
+  st?: (0 | 3 | 4 | 5)[];
   wz: string[]; // names of wildlife rest zones crossed ([] if none)
   stations: string[]; // up to 3 nearest SLF IMIS snow station codes, nearest first
   joins?: string[]; // sections only: up to 3 st- ids of the described tours this section meets (an end within 20 m of the track, or the SAC summit / start place it reaches), SAC first, nearest first

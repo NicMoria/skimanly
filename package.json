@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "build:tours": "node scripts/build-tours.mjs",
     "build:lines": "node scripts/build-lines.mjs",
+    "build:steps": "node scripts/build-steps.mjs",
     "build:snowgrid": "node scripts/build-snow-grid.mjs"
   },
   "dependencies": {

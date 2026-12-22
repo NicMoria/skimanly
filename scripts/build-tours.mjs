@@ -57,6 +57,7 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 import { buildLines, decodePolyline, sectionSearchFile, sectionSummitsFile } from './lines.mjs';
+import { STEP_MIN_CLASS, STEP_REACH_M, steepSteps, stepGroups, stepProblems, summitSamples } from './steep-steps.mjs';
 import { MAX_JOINS, describeSections, sectionTextProblems } from './section-text.mjs';
 
 const require = createRequire(import.meta.url);
@@ -910,6 +911,50 @@ class OpenedSlope {
 }
 const slopeOpened = new OpenedSlope(slope, OPEN_RADIUS_PX, 1500);
 
+/** Opened slope class at a global z14 pixel; 0 where the tile is not downloaded. */
+function slopeClassAt(x, y) {
+  const tx = x >> 8;
+  const ty = y >> 8;
+  if (!slopeOnDisk(tx, ty)) return 0;
+  const t = slopeOpened.get(tx, ty);
+  return t ? t[((y & 255) << 8) | (x & 255)] : 0;
+}
+const slopeDisk = new Map();
+function slopeOnDisk(tx, ty) {
+  const k = tx * 65536 + ty;
+  let v = slopeDisk.get(k);
+  if (!v) slopeDisk.set(k, (v = slope.onDisk(tx, ty))); // only a hit is remembered: a missing tile may still arrive
+  return v;
+}
+/** Original (not opened) slope class at a global z14 pixel; 0 where the tile is not downloaded. */
+function slopeRawAt(x, y) {
+  const t = slopeOnDisk(x >> 8, y >> 8) ? slope.get(x >> 8, y >> 8) : null;
+  return t ? t[((y & 255) << 8) | (x & 255)] : 0;
+}
+/** The steeper of two slope maps: the way around a step must be clear on both. */
+function closedAt(a, b) {
+  return (x, y) => Math.max(a(x, y), b(x, y));
+}
+const stepGround = closedAt(slopeClassAt, slopeRawAt);
+/**
+ * TourDetail.st of a track with the fields of a detail file (steep-steps.mjs), or null when it has no avoidable step.
+ * Needs slopeTileKeys downloaded.
+ */
+function trackSteps(t, minClass = STEP_MIN_CLASS) {
+  if (!t.sc.some((c) => c >= minClass)) return null;
+  const st = steepSteps({ sc: t.sc, d: t.d, summits: summitSamples(t) }, {
+    xy: (i) => lonLatToPixel(t.lon[i], t.lat[i], SLOPE_Z),
+    classAt: (x, y) => (slopeOnDisk(x >> 8, y >> 8) ? stepGround(x, y) : 5), // unknown ground is never a way around
+    res: groundRes(t.lat[0], SLOPE_Z),
+  }, minClass);
+  return st.some((v) => v > 0) ? st : null;
+}
+/** Global z14 pixel of a point and the metres per pixel there. */
+function slopePixel(lat, lon) {
+  const [px, py] = lonLatToPixel(lon, lat, SLOPE_Z);
+  return { px, py, res: groundRes(lat, SLOPE_Z) };
+}
+
 function demPixel(ix, iy) {
   const t = dem.get(ix >> 8, iy >> 8);
   if (!t) throw new Error(`no DEM data at ${ix},${iy}`);
@@ -938,7 +983,7 @@ function demTileKeys(lat, lon, set) {
 }
 function slopeTileKeys(lat, lon, set) {
   const [px, py] = lonLatToPixel(lon, lat, SLOPE_Z);
-  const r = NC_RADIUS_M / groundRes(lat, SLOPE_Z) + 2 * OPEN_RADIUS_PX + 1;
+  const r = Math.max(NC_RADIUS_M, STEP_REACH_M) / groundRes(lat, SLOPE_Z) + 2 * OPEN_RADIUS_PX + 1;
   for (let ty = Math.floor((py - r) / 256); ty <= Math.floor((py + r) / 256); ty++)
     for (let tx = Math.floor((px - r) / 256); tx <= Math.floor((px + r) / 256); tx++) set.add(`${tx}/${ty}`);
 }
@@ -2317,6 +2362,8 @@ async function build() {
       f: fingerprint(t, regionIdxMap),
       rr: regionRanges(riFinal, elInt),
     };
+    const st = trackSteps({ sc, d: t.d, lat: t.lat.map(r5), lon: t.lon.map(r5), summit: entry }); // as in the detail file
+    if (st) entry.fs = stepGroups({ st, el: elInt, asp: t.asp, sc, ri: riFinal, d: t.d });
     index.push(entry);
     details.push({
       id: t.id,
@@ -2337,6 +2384,7 @@ async function build() {
       sc,
       nc,
       ri: riFinal,
+      ...(st ? { st } : {}),
       wz: t.wz,
       stations: t.stations,
     });
@@ -2378,6 +2426,7 @@ async function build() {
       x: 1,
     };
     sectionIndex.push(entry);
+    const st = trackSteps({ sc: s.sc, d: s.d, lat: s.lat.map(r5), lon: s.lon.map(r5), summit: entry });
     sectionDetails.push({
       id: s.id,
       name: s.name,
@@ -2397,6 +2446,7 @@ async function build() {
       sc: s.sc,
       nc: s.nc,
       ri: riFinal,
+      ...(st ? { st } : {}),
       wz: s.wz,
       stations: s.stations,
     });
@@ -2441,7 +2491,7 @@ async function build() {
   for (const d of allDetails) writeAtomic(path.join(OUT, 'tours', `${d.id}.json`), JSON.stringify(d));
   fs.mkdirSync(path.dirname(FULL_INDEX), { recursive: true });
   writeAtomic(FULL_INDEX, JSON.stringify(indexFile));
-  const publicIndex = { ...indexFile, tours: indexFile.tours.map(({ f, rr, ...rest }) => rest) };
+  const publicIndex = { ...indexFile, tours: indexFile.tours.map(({ f, rr, fs: _fs, ...rest }) => rest) };
   writeAtomic(path.join(OUT, 'tours-index.json'), JSON.stringify(publicIndex));
   const simp = simplifyRegions(src.regionsGeo);
   writeAtomic(path.join(OUT, 'regions.geojson'), JSON.stringify(simp.geo));
@@ -2493,6 +2543,7 @@ function detailProblems(t, d, nRegions) {
   if (d.id !== t.id || d.name !== t.n || d.route !== t.r) out.push(`${t.id}: detail/index mismatch`);
   if (d.difficulty !== t.d || d.time !== t.t || d.gain !== t.g || d.summit?.el !== t.el || d.summit?.lat !== t.lat || d.summit?.lon !== t.lon)
     out.push(`${t.id}: detail/index mismatch (grade, time, gain or summit)`);
+  out.push(...stepProblems(d));
   if (Math.max(...d.sc) !== t.mx) out.push(`${t.id}: mx mismatch`);
   const si = d.lat.findIndex((la, i) => la === d.summit?.lat && d.lon[i] === d.summit?.lon);
   if (si < 0) out.push(`${t.id}: summit is not a track sample`);
@@ -2556,8 +2607,8 @@ function validate(buildInfo) {
   const idx = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
   const pubPath = path.join(OUT, 'tours-index.json');
   const pub = JSON.parse(fs.readFileSync(pubPath, 'utf8'));
-  if (pub.tours.length !== idx.tours.length || pub.tours.some((t, i) => t.id !== idx.tours[i].id || 'f' in t || 'rr' in t))
-    problems.push('public tours-index.json out of sync with the full index (or still contains f / rr)');
+  if (pub.tours.length !== idx.tours.length || pub.tours.some((t, i) => t.id !== idx.tours[i].id || 'f' in t || 'rr' in t || 'fs' in t))
+    problems.push('public tours-index.json out of sync with the full index (or still contains f / rr / fs)');
   // regions list: one list for both indexes and every detail file; unused regions are fine (indexes never move, see
   // regionOrder), but every listed region needs a name, and ids are unique
   if (!Array.isArray(idx.regions) || idx.regions.some((r) => typeof r !== 'string' || !r)) problems.push('index: regions is not a list of region ids');
@@ -2616,7 +2667,7 @@ function validate(buildInfo) {
   const diffMx = {};
   for (const t of idx.tours) {
     for (const k of KEYS) if (!(k in t)) problems.push(`${t.id}: missing key ${k}`);
-    if (Object.keys(t).length !== KEYS.length) problems.push(`${t.id}: unexpected keys`);
+    if (Object.keys(t).filter((k) => k !== 'fs').length !== KEYS.length) problems.push(`${t.id}: unexpected keys`); // fs: only with a step
     if (ids.has(t.id)) problems.push(`duplicate id ${t.id}`);
     ids.add(t.id);
     if (!t.n) problems.push(`${t.id}: empty name`);
@@ -2684,6 +2735,7 @@ function validate(buildInfo) {
     const L = d.lat.length;
     trackEnds.set(t.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
     if (JSON.stringify(regionRanges(d.ri, d.el)) !== JSON.stringify(t.rr)) problems.push(`${t.id}: rr does not match the track`);
+    if (JSON.stringify(stepGroups(d)) !== JSON.stringify(t.fs ?? [])) problems.push(`${t.id}: fs does not match the track`);
     for (let i = 0; i < L; i++) {
       if (d.sc[i] >= 1) {
         steepSamples++;
@@ -2906,6 +2958,12 @@ function validate(buildInfo) {
 // Pure helpers, exported for scripts/build-tours.test.mjs. Importing this module does not run the build.
 export {
   OpenedSlope,
+  closedAt,
+  slopeClassAt,
+  slopePixel,
+  slopeOpened,
+  slopeTileKeys,
+  trackSteps,
   regionOrder,
   prefixBreak,
   chainParts,

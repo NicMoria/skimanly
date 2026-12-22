@@ -1,7 +1,7 @@
 /** Test helpers: synthetic bulletins, fingerprints and tracks. */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { regionRangesFromDetail } from '@/lib/risk';
+import { regionRangesFromDetail, stepsFromDetail } from '@/lib/risk';
 import type {
   AvalancheProblem,
   BulletinSummary,
@@ -168,6 +168,7 @@ export function entryFromDetail(detail: TourDetail, regions: string[], f: number
     id: detail.id,
     d: detail.difficulty,
     rr: regionRangesFromDetail(detail),
+    ...(detail.st ? { fs: stepsFromDetail(detail) } : {}),
     rg: rgIdx >= 0 ? regions[rgIdx] : '',
     lo: Math.min(...detail.el),
     hi: Math.max(...detail.el),
