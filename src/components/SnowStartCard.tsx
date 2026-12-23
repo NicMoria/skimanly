@@ -6,7 +6,7 @@ import { fmtM } from '@/lib/format';
 import { snowStartText, type HigherStart, type SnowStart } from '@/lib/snow-start';
 import type { RiskClass } from '@/lib/types';
 import { RouteRow } from './RouteRows';
-import { riskLabel } from './ui';
+import { verdictText } from './ui';
 
 /** "ZS+ · starts 2935 m, 1990 m higher" (no grade: "starts 2935 m, 1990 m higher"). */
 export function higherMeta(h: Pick<HigherStart, 'grade' | 'startEl' | 'higherM'>): string {
@@ -14,9 +14,11 @@ export function higherMeta(h: Pick<HigherStart, 'grade' | 'startEl' | 'higherM'>
   return h.grade ? `${h.grade} · ${where}` : where;
 }
 
+const NO_HEIGHTS: Record<string, number> = {};
+
 /** Spoken form of a "Start higher" row: "Piz X from Y, Be careful, starts 2935 m, 1990 m higher". */
-export function higherAriaLabel(h: Pick<HigherStart, 'name' | 'startEl' | 'higherM'>, cls: RiskClass): string {
-  return `${h.name}, ${riskLabel(cls)}, starts ${fmtM(h.startEl)}, ${fmtM(Math.round(h.higherM / 10) * 10)} higher`;
+export function higherAriaLabel(h: Pick<HigherStart, 'name' | 'startEl' | 'higherM'>, cls: RiskClass, upTo?: number): string {
+  return `${h.name}, ${verdictText(cls, upTo)}, starts ${fmtM(h.startEl)}, ${fmtM(Math.round(h.higherM / 10) * 10)} higher`;
 }
 
 /**
@@ -42,6 +44,7 @@ export default function SnowStartCard({
   descent = false,
   higher,
   ratings,
+  upTo = NO_HEIGHTS,
   onSelectRoute,
   laterDay = null,
 }: {
@@ -52,6 +55,8 @@ export default function SnowStartCard({
   descent?: boolean;
   higher: readonly HigherStart[];
   ratings: Record<string, RiskClass>;
+  /** Tours that are Be careful only up to a height (m): tour id → height. */
+  upTo?: Record<string, number>;
   onSelectRoute: (id: string) => void;
   /** The picked day's long label ("Fri 18 Dec") when it is not today; null today. */
   laterDay?: string | null;
@@ -83,9 +88,10 @@ export default function SnowStartCard({
                 <li key={h.id}>
                   <RouteRow
                     cls={cls}
+                    upTo={upTo[h.id]}
                     name={h.name}
                     meta={higherMeta(h)}
-                    ariaLabel={higherAriaLabel(h, cls)}
+                    ariaLabel={higherAriaLabel(h, cls, upTo[h.id])}
                     onClick={() => onSelectRoute(h.id)}
                   />
                 </li>

@@ -16,7 +16,8 @@ build time, rarely (scripts/build-snow-grid.mjs, `npm run build:snowgrid`, outpu
 run time
   /api/bulletin (SLF CAAML JSON → BulletinSummary)
   /api/ratings  (server: rateTour on every tour of src/data/tours-index.full.json → verdict per tour id,
-                 same bulletin publication as /api/bulletin) → list + map colours
+                 same bulletin publication as /api/bulletin; for Not today tours also their route file → `upTo`,
+                 the height up to which a tour is Be careful when only its top is red) → list + map colours
   tap a tour → load tours/{id}.json → rateTrack (browser) → coloured route, profile, reasons
   /api/snow     (SLF IMIS stations + daily new snow → SnowReport; snow per tour (estimateSnow) for the list rows,
                  the snow filters and the detail view, station flags)
@@ -351,11 +352,19 @@ with `rateTrack` and the same bulletin; rules that can only make it more cautiou
 turnaround included (so the turnaround weighs fully and the slope just above it counts), the turnaround's region is
 the route's summit region, and any travelled point the bulletin doesn't cover means no verdict instead of
 Favourable. The detail view shows your route's verdict, the full tour's verdict right below it and a note that
-slopes above can still release; the list, map markers and the summit marker always keep the full tour's verdict.
+slopes above can still release; the list, map markers and the summit marker don't change with your turnaround.
 Favourites (`skitour.favorites.v2`, `{id, b?}[]`, carried over once from the old `skitour.saved.v1` id list) keep
 your turnaround; GPX exports your part, its end labelled "Turn around (… m)" with your part's ascent.
 In the verdict card a full-width "Turn around before the top" button (scissors; "Edit your route" once set) opens
-the editor: a slider plus a draggable handle on the profile. **One-tap suggestion** (`suggestTurn`, pure): when the
+the editor: a slider plus a draggable handle on the profile. **Be careful up to a height** (`carefulUpTo`, pure): a Not today tour whose suggested turnaround (below) keeps at least two
+thirds of the climb (`SUMMIT_ONLY_MIN_SHARE`) shows as Be careful, always with that height: "Be careful up to 2535 m" and
+"From there to the top: Not today" on the tour page, "Up to 2535 m" in every row, an orange mark with a red ring there and
+on the map. Not at level 4 or 5, not for sections, not with an out-of-date bulletin or for a day it doesn't cover: then the
+tour stays Not today. In the data the tour stays red: `/api/ratings` sends `ratings[id] = 'red'` plus `upTo[id]`, and only
+`shownVerdicts` (`src/lib/verdict.ts`) turns the pair into orange, so a reader that doesn't know `upTo`, or a route file
+the server can't read, gives Not today. The AI guide also gets the full tour's Not today. The server reads the route files
+from `public/data/tours` (packed with the function by `outputFileTracingIncludes`). Why this is allowed: accidents,
+`docs/research/avalanche-accidents/BACKTEST.md`, section 8. **One-tap suggestion** (`suggestTurn`, pure): when the
 full route rates Not today or Be careful and has red samples, the highest turnaround below the first red sample
 whose own `rateCut` rating is Favourable or Be careful (never red, never no verdict), with no red sample anywhere
 in its padded rated range (full route or the cut's own rating), and never at the foot of the red part: the

@@ -41,7 +41,8 @@ npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) →
 - **Safety first.** This is a decision aid for avalanche terrain. Never make a change that can show a tour as
   safer than the data supports; when in doubt be more cautious, and keep the disclaimer + SLF links visible.
 - Verdicts for the list/map come from `/api/ratings` (server rates all tours with the full index); the detail view
-  re-rates the selected tour from its track. Both use the same bulletin publication.
+  re-rates the selected tour from its track. Both use the same bulletin publication. A red tour with a height in
+  `upTo` (only its top is red) shows as "Be careful up to X m": never show that orange without its height.
 - Upstream payloads > 2 MB (SLF bulletin, IMIS measurements) must be fetched with `cache: 'no-store'`; cache our
   compact responses at the CDN (`Cache-Control: public, s-maxage=…, stale-while-revalidate=…`).
 - Live data (bulletin, weather, snow) changes; tours and terrain are static. Don't add runtime scraping.

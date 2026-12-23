@@ -13,7 +13,7 @@ import {
   type TourSearchIndex,
 } from '@/lib/search';
 import type { RiskClass, TourIndexEntry } from '@/lib/types';
-import { RiskMark, Spinner, cx } from './ui';
+import { RiskMark, Spinner, UpToTag, cx } from './ui';
 
 /** Sections listed in an open group before "Show all N". */
 const GROUP_PAGE = 8;
@@ -154,6 +154,7 @@ export default function SearchPanel({
   indexLoading,
   sectionIndex,
   ratings,
+  upTo,
   regionNames,
   onPickTour,
   onPickSection,
@@ -168,6 +169,8 @@ export default function SearchPanel({
   /** Named network sections; null while loading or if they failed (then there are simply no section results). */
   sectionIndex: SectionSearchIndex | null;
   ratings: Record<string, RiskClass>;
+  /** Tours that are Be careful only up to a height (m): tour id → height. */
+  upTo: Record<string, number>;
   regionNames: Record<string, string>;
   onPickTour: (t: TourIndexEntry) => void;
   /** Open a section (`sn-…`); lat/lon = its top, for the map. */
@@ -327,12 +330,13 @@ export default function SearchPanel({
       case 'tour':
         return (
           <button {...common} className={rowClass(i, 'min-h-[52px]')}>
-            <RiskMark cls={ratings[it.tour.id] ?? 'unknown'} size={22} />
+            <RiskMark cls={ratings[it.tour.id] ?? 'unknown'} size={22} upTo={upTo[it.tour.id]} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-medium text-slate-900">
                 {it.tour.n} <span className="font-normal text-slate-500 tabular">{fmtM(it.tour.el)}</span>
               </span>
               <span className="block truncate text-[13px] text-slate-500">
+                {upTo[it.tour.id] != null ? <UpToTag m={upTo[it.tour.id]} className="mr-1.5" /> : null}
                 {[it.tour.r, regionNames[it.tour.rg]].filter(Boolean).join(', ')}
               </span>
             </span>

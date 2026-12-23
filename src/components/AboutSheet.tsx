@@ -111,6 +111,13 @@ export default function AboutSheet({ open, onClose, garmin = null }: { open: boo
             </span>
           </div>
           <div className="flex items-center gap-3">
+            <RiskMark cls="orange" size={24} upTo={0} title="Be careful up to a height" />
+            <span>
+              <strong className="font-semibold text-slate-900">Be careful up to a height</strong> (red ring) — only
+              the top is <em>Not today</em>. Turn around at the height shown.
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
             <RiskMark cls="red" size={24} />
             <span>
               <strong className="font-semibold text-slate-900">Not today</strong> — the route crosses
@@ -178,6 +185,12 @@ export default function AboutSheet({ open, onClose, garmin = null }: { open: boo
             only <em>Not today</em> parts are one or two short steps (up to ~65 m each) that the map shows a way
             around is <em>Be careful</em>: take that way, or turn back. From level 3 this doesn’t count, because
             avalanches can start far away from you.
+          </p>
+          <p className="mt-3">
+            If only the top of a <em>Not today</em> tour is red and you can climb at least two thirds of the way
+            before it, the tour is <em>Be careful up to</em> the height where you should turn around. That height is
+            at least 100 m of route and 50 m of climb before the red part. At level 4 the tour stays{' '}
+            <em>Not today</em>.
           </p>
           <p className="mt-3">
             The 2− and short-step rules don’t count where old snow, wet snow or gliding snow is the problem.

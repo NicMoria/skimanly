@@ -48,6 +48,7 @@ import {
   dangerLabel,
   riskColor,
   riskLabel,
+  verdictText,
   type LiveNote,
 } from './ui';
 
@@ -289,6 +290,7 @@ export function VerdictCard({
   onEditing,
   onCut,
   suggestion = null,
+  upTo = null,
   dayCovered = false,
   noBulletinDay = null,
   bulletinState = 'ok',
@@ -312,6 +314,8 @@ export function VerdictCard({
   onCut: (turn: number | null) => void;
   /** One-tap "turn around before the red part" for the full route (null = none). */
   suggestion?: TurnSuggestion | null;
+  /** The Not today tour is Be careful up to this height (m), only its top is red (carefulUpTo); null = not so. */
+  upTo?: number | null;
   /** The bulletin speaks for the picked day (SkitourApp dayCovered); without it no suggestion is offered. */
   dayCovered?: boolean;
   /**
@@ -335,7 +339,10 @@ export function VerdictCard({
     : offeredSuggestion({ suggestion, detail, fullRisk, bulletin, bulletinStale, dayCovered, section });
   // With your own turnaround, the headline is your route's verdict; the full tour's stays right below.
   const risk = dayAhead ? null : cut ? cut.rating?.risk ?? null : fullRisk;
-  const cls = risk?.cls ?? 'unknown';
+  // Only the top is red: Be careful, with the height it holds for and the Not today part right below. Not next to your
+  // own turnaround (that has its own verdict), and only while the bulletin on screen speaks for the picked day.
+  const partial = !dayAhead && !cut && !section && !bulletinStale && dayCovered && fullRisk?.cls === 'red' ? upTo : null;
+  const cls = partial != null ? 'orange' : risk?.cls ?? 'unknown';
   const pending = !dayAhead && !!cut?.pending;
   const which = cut && detail
     ? `your ${section ? 'section' : 'route'} up to ${fmtM(detail.el[cut.range[1]])}`
@@ -392,10 +399,11 @@ export function VerdictCard({
   return (
     <div className="mx-4 rounded-[26px] p-4" style={{ background: tint }}>
       <div className="flex items-center gap-3">
-        <RiskMark cls={cls} size={40} title={title} />
+        <RiskMark cls={cls} size={40} upTo={partial} title={partial != null ? verdictText(cls, partial) : title} />
         <div className="min-w-0 flex-1">
           <div className="text-[26px] font-semibold leading-none tracking-[-0.02em]" style={{ color: RISK_INK[cls] }}>
             {title}
+            {partial != null ? <span className="mt-1 block text-[19px] leading-tight"> up to {fmtM(partial)}</span> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-slate-600">
             <span>{subtitle}</span>
@@ -416,6 +424,18 @@ export function VerdictCard({
               {PROBLEM_LABEL[p] ?? p}
             </span>
           ))}
+        </div>
+      ) : null}
+
+      {partial != null ? (
+        <div className="mt-4 flex items-center gap-2 rounded-2xl bg-white/80 px-3 py-2">
+          <RiskMark cls="red" size={22} />
+          <span className="text-[14px] text-slate-700">
+            From there to the top:{' '}
+            <span className="font-semibold" style={{ color: RISK_INK.red }}>
+              {riskLabel('red')}
+            </span>
+          </span>
         </div>
       ) : null}
 
@@ -671,10 +691,10 @@ export function switcherMeta(t: Pick<TourIndexEntry, 'd' | 'g' | 'lo'>): string 
 }
 
 /** A route chip's accessible name: "Von X, Be careful, difficulty ZS-, 1790 m gain, lowest point 1490 m". */
-export function switcherLabel(t: Pick<TourIndexEntry, 'n' | 'r' | 'd' | 'g' | 'lo'>, cls: RiskClass): string {
+export function switcherLabel(t: Pick<TourIndexEntry, 'n' | 'r' | 'd' | 'g' | 'lo'>, cls: RiskClass, upTo?: number): string {
   return [
     t.r || t.n,
-    riskLabel(cls),
+    verdictText(cls, upTo),
     t.d ? `difficulty ${t.d}` : '',
     `${fmtM(t.g)} gain`,
     `lowest point ${fmtM(t.lo)}`,
@@ -689,12 +709,14 @@ function RouteSwitcher({
   routes,
   selectedId,
   ratings,
+  upTo,
   onSelect,
 }: {
   summit: string;
   routes: TourIndexEntry[];
   selectedId: string;
   ratings: Record<string, RiskClass>;
+  upTo: Record<string, number>;
   onSelect: (id: string) => void;
 }) {
   return (
@@ -712,17 +734,18 @@ function RouteSwitcher({
               type="button"
               role="radio"
               aria-checked={active}
-              aria-label={switcherLabel(t, cls)}
+              aria-label={switcherLabel(t, cls, upTo[t.id])}
               onClick={() => (active ? undefined : onSelect(t.id))}
               className={cx(
                 'flex min-h-[44px] max-w-[240px] shrink-0 items-center gap-2 rounded-2xl border px-3 py-1.5 text-left transition-colors',
                 active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50',
               )}
             >
-              <RiskMark cls={cls} size={20} />
+              <RiskMark cls={cls} size={20} upTo={upTo[t.id]} />
               <span className="min-w-0">
                 <span className="block truncate text-[14px] font-medium leading-tight">{t.r || t.n}</span>
                 <span className={cx('block text-[12px] leading-tight', active ? 'text-white/70' : 'text-slate-500')}>
+                  {upTo[t.id] != null ? `up to ${fmtM(upTo[t.id])} · ` : ''}
                   {switcherMeta(t)}
                 </span>
               </span>
@@ -734,6 +757,7 @@ function RouteSwitcher({
   );
 }
 
+const NO_HEIGHTS: Record<string, number> = {};
 const EMPTY_JOINS: readonly TourIndexEntry[] = [];
 const EMPTY_HIGHER: readonly HigherStart[] = [];
 
@@ -741,10 +765,13 @@ const EMPTY_HIGHER: readonly HigherStart[] = [];
 export function JoinsBlock({
   joins,
   ratings,
+  upTo = NO_HEIGHTS,
   onSelect,
 }: {
   joins: readonly TourIndexEntry[];
   ratings: Record<string, RiskClass>;
+  /** Tours that are Be careful only up to a height (m): tour id → height. */
+  upTo?: Record<string, number>;
   onSelect: (id: string) => void;
 }) {
   return (
@@ -758,9 +785,10 @@ export function JoinsBlock({
             <li key={t.id}>
               <RouteRow
                 cls={cls}
+                upTo={upTo[t.id]}
                 name={name}
                 meta={`${t.r}${t.d ? ` · ${t.d}` : ''}`}
-                ariaLabel={[name, riskLabel(cls), t.r, t.d ? `difficulty ${t.d}` : ''].filter(Boolean).join(', ')}
+                ariaLabel={[name, verdictText(cls, upTo[t.id]), t.r, t.d ? `difficulty ${t.d}` : ''].filter(Boolean).join(', ')}
                 onClick={() => onSelect(t.id)}
               />
             </li>
@@ -858,6 +886,8 @@ export default function TourDetailPanel({
   onRetryIndex,
   routes,
   ratings,
+  upTo,
+  carefulTo,
   onSelectRoute,
   cut,
   onCutChange,
@@ -912,6 +942,10 @@ export default function TourDetailPanel({
   /** All routes to this summit (the open one included); a switcher shows when there is more than one. */
   routes: TourIndexEntry[];
   ratings: Record<string, RiskClass>;
+  /** Tours that are Be careful only up to a height (m): tour id → height. */
+  upTo: Record<string, number>;
+  /** The same for the open tour, from its track once that is in. */
+  carefulTo: number | null;
   onSelectRoute: (id: string) => void;
   /** Your own turnaround on this tour (null = the full tour). */
   cut: DetailCut | null;
@@ -1056,7 +1090,7 @@ export default function TourDetailPanel({
       </header>
 
       {routes.length > 1 ? (
-        <RouteSwitcher summit={info.name} routes={routes} selectedId={info.id} ratings={ratings} onSelect={onSelectRoute} />
+        <RouteSwitcher summit={info.name} routes={routes} selectedId={info.id} ratings={ratings} upTo={upTo} onSelect={onSelectRoute} />
       ) : null}
 
       {liveNote ? <LiveNoteLine note={liveNote} onRetry={onRetryLive} className="mx-5 mb-3" /> : null}
@@ -1083,6 +1117,7 @@ export default function TourDetailPanel({
           onEditing={setEditing}
           onCut={onCutChange}
           suggestion={suggestion}
+          upTo={carefulTo}
           dayCovered={dayCovered}
           noBulletinDay={noBulletinDay}
           bulletinState={bulletinState}
@@ -1097,7 +1132,7 @@ export default function TourDetailPanel({
         </div>
       ) : null}
 
-      {section && joins.length ? <JoinsBlock joins={joins} ratings={ratings} onSelect={onSelectRoute} /> : null}
+      {section && joins.length ? <JoinsBlock joins={joins} ratings={ratings} upTo={upTo} onSelect={onSelectRoute} /> : null}
 
       {snowStart ? (
         <SnowStartCard
@@ -1106,6 +1141,7 @@ export default function TourDetailPanel({
           descent={!section && !!detail && isDescentTrack(info.route, detail)}
           higher={section ? EMPTY_HIGHER : higher}
           ratings={ratings}
+          upTo={upTo}
           onSelectRoute={onSelectRoute}
           laterDay={dayOption.offset > 0 ? dayOption.long : null}
         />

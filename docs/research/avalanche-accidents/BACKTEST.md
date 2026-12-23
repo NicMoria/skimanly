@@ -167,6 +167,24 @@ a median 46 m too low, often on the wrong side of the crest. They now come from 
   1.82, 1.34–2.48).
 - Sections 1, 3, 4 and 5 don't use the tours' heights or aspects.
 
+## 8. Only the top is red
+
+A tour used to be red as a whole, even when only its last step is too steep. Could it be orange? Same method as section 6 (760
+accidents since December 2004, tours within 200 m), for red tours whose suggested turnaround keeps at least two thirds of
+the climb, compared with orange tours:
+
+| | All | Before / from 2014 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| Accidents near the part **up to the turnaround** | **0.67 (0.49–0.90)** | 0.57 / 0.72 | 0.40 | 0.85 (0.59–1.21) |
+| Accidents near the **whole tour, top included** | **1.65 (1.32–2.06)** | 1.45 / 1.76 | 1.08 | 2.17 (1.62–2.91) |
+
+- **In, with the height.** Up to the turnaround these tours do at least as well as orange ones, in both periods and at both
+  levels. The app shows "Be careful up to X m" and says that the rest is Not today.
+- **Not without the height.** With the top included they do clearly worse than orange tours, above all at level 3.
+- The share was not picked for its result: with 80, 75, 60 and 50 % of the climb the first row gives 0.77, 0.75, 0.58 and 0.54,
+  the second 1.53, 1.65, 1.50 and 1.52.
+- Level 4 stays Not today: only 4 of the 760 accidents, none near such a tour.
+
 ## Still open
 
 **Level 1 at 40–45°** is green in the app (when nothing else is steeper), but orange in SLF's chart; so is level 2 outside the

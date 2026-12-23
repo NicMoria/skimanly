@@ -248,7 +248,10 @@ export interface TourRatings {
   validTo: string;
   fetchedAt: string;
   indexGeneratedAt: string; // TourIndexFile.generatedAt of the index the ratings were computed from
-  ratings: Record<string, RiskClass>; // tour id → verdict
+  ratings: Record<string, RiskClass>; // tour id → verdict of the full tour
+  /** Not today tours whose only red part is the top: tour id → height (m) up to which they are Be careful
+   *  (carefulUpTo in src/lib/trim.ts). `ratings` stays 'red' for them, so a reader that ignores this errs on the safe side. */
+  upTo?: Record<string, number>;
 }
 
 /** Per-sample result for drawing the coloured route + elevation profile. */
@@ -550,12 +553,15 @@ export interface MapAltRoute {
 export interface TourMapProps {
   tours: TourIndexEntry[];
   ratings: Record<string, RiskClass>; // tour id → class (missing = 'unknown')
+  /** Tours shown as Be careful only up to a height (m), the top is Not today: tour id → height. */
+  upTo?: Record<string, number>;
   selectedId: string | null;
   /**
    * Route to draw (null while loading / none). `range` = the samples you travel, [0, your turnaround], if you set one;
    * track.samples then colour your part only, while track.risk stays the full tour's (the summit marker shows it).
    */
-  selected: { detail: TourDetail; track: TrackRisk; range?: [number, number] } | null;
+  /** upTo: the tour is Be careful only up to this height (m), its top is Not today. */
+  selected: { detail: TourDetail; track: TrackRisk; range?: [number, number]; upTo?: number | null } | null;
   alternatives?: MapAltRoute[]; // other routes to the selected summit (tap → onSelectTour)
   /** Every route line (tours + network sections): the tappable "Ski touring routes" layer. null = not loaded. */
   lines?: TourLinesFile | null;

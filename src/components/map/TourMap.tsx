@@ -74,6 +74,7 @@ const REGIONS_URL = '/data/regions.geojson';
 const LINES_BATCH = 400;
 
 type GeoJSONSource = maplibregl.GeoJSONSource;
+const NO_HEIGHTS: Record<string, number> = {};
 const NO_ALTS: MapAltRoute[] = [];
 const NO_STATIONS: TourMapProps['snowStations'] = [];
 type CameraTarget = { id: string; detail: TourDetail };
@@ -189,6 +190,7 @@ export default function TourMap(props: TourMapProps) {
     bottomPadding,
   } = props;
   const ratings = useStableRecord<RiskClass>(props.ratings);
+  const upTo = useStableRecord<number>(props.upTo ?? NO_HEIGHTS);
   const alternatives = props.alternatives ?? NO_ALTS;
   const regionLevels = useStableRecord<DangerLevel>(props.regionLevels);
   const snowStations = props.snowStations ?? NO_STATIONS;
@@ -873,7 +875,7 @@ export default function TourMap(props: TourMapProps) {
 
   // ─────────────── tours (clustered markers) ───────────────
 
-  const toursFC = useMemo(() => toursToGeoJSON(tours, ratings), [tours, ratings]);
+  const toursFC = useMemo(() => toursToGeoJSON(tours, ratings, upTo), [tours, ratings, upTo]);
   useEffect(() => {
     const map = getLive();
     if (!map) return;
@@ -938,7 +940,10 @@ export default function TourMap(props: TourMapProps) {
     if (selectedId && (t || d)) {
       // Same verdict as the tour card: the full-track rating first, the list rating while the track has none.
       const trackCls = selectedRoute?.track?.risk?.cls;
-      const cls: RiskClass = trackCls && trackCls !== 'unknown' ? trackCls : ratings[selectedId] ?? 'unknown';
+      const rated = !!trackCls && trackCls !== 'unknown';
+      // Be careful only up to a height: orange with a red ring, like its point on the map.
+      const top = (rated ? selectedRoute?.upTo : upTo[selectedId]) != null;
+      const cls: RiskClass = top ? 'orange' : rated ? trackCls : ratings[selectedId] ?? 'unknown';
       const lon = t?.lon ?? d!.summit.lon;
       const lat = t?.lat ?? d!.summit.lat;
       src?.setData(
@@ -947,6 +952,7 @@ export default function TourMap(props: TourMapProps) {
           name: t?.n ?? d?.name ?? '',
           el: Math.round(t?.el ?? d?.summit.el ?? 0) || '',
           cls,
+          top: top ? 1 : 0,
         }),
       );
     } else {
@@ -962,7 +968,7 @@ export default function TourMap(props: TourMapProps) {
     map.setPaintProperty(L.tourGlyph, 'icon-opacity', dim);
     map.setPaintProperty(L.cluster, 'icon-opacity', selectedId ? 0.65 : 1);
     map.setPaintProperty(L.cluster, 'text-opacity', selectedId ? 0.65 : 1);
-  }, [loadedMap, selectedId, tourById, tours, ratings, selectedRoute]);
+  }, [loadedMap, selectedId, tourById, tours, ratings, upTo, selectedRoute]);
 
   // If the track takes a moment to load, bring an off-screen selection into view anyway.
   useEffect(() => {

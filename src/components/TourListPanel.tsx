@@ -25,7 +25,9 @@ import {
   Spinner,
   cx,
   dangerLabel,
+  UpToTag,
   riskLabel,
+  verdictText,
   type LiveNote,
 } from './ui';
 
@@ -96,6 +98,8 @@ export interface Situation {
 export interface ListItem {
   entry: TourIndexEntry;
   cls: RiskClass;
+  /** Be careful only up to this height (m): the top is Not today. */
+  upTo?: number | null;
 }
 
 const PAGE = 40;
@@ -351,15 +355,15 @@ export default function TourListPanel({
             </p>
           ) : (
             <ul className="animate-fade-in">
-              {shown.map(({ entry, cls, snow }) => (
+              {shown.map(({ entry, cls, upTo, snow }) => (
                 <li key={entry.id}>
                   <button
                     type="button"
                     onClick={() => onSelect(entry)}
                     className="flex min-h-[64px] w-full items-center gap-3 px-5 py-2 text-left transition-colors hover:bg-slate-900/[0.03] active:bg-slate-900/[0.06]"
-                    aria-label={`${entry.n}, ${entry.el} m.${entry.r ? ` ${entry.r}.` : ''}${regionNames[entry.rg] ? ` Region ${regionNames[entry.rg]}.` : ''} ${cls === 'unknown' ? unknownLabel : riskLabel(cls)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.${snow ? ` ${rowSnowText(snow).aria}` : ''}`}
+                    aria-label={`${entry.n}, ${entry.el} m.${entry.r ? ` ${entry.r}.` : ''}${regionNames[entry.rg] ? ` Region ${regionNames[entry.rg]}.` : ''} ${cls === 'unknown' ? unknownLabel : verdictText(cls, upTo)}. ${entry.d ? `Difficulty ${entry.d}. ` : ''}${entry.g} m gain.${snow ? ` ${rowSnowText(snow).aria}` : ''}`}
                   >
-                    <RiskMark cls={cls} size={28} title={cls === 'unknown' ? unknownLabel : undefined} />
+                    <RiskMark cls={cls} size={28} upTo={upTo} title={cls === 'unknown' ? unknownLabel : undefined} />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-1.5">
                         <span className="truncate text-[16px] font-semibold tracking-[-0.01em] text-slate-900">{entry.n}</span>
@@ -368,6 +372,7 @@ export default function TourListPanel({
                           <Heart size={13} strokeWidth={2.6} className="shrink-0 fill-rose-500 text-rose-500" aria-label="Favorite" />
                         ) : null}
                       </span>
+                      {upTo != null ? <UpToTag m={upTo} className="block text-[13px]" /> : null}
                       <span className="block truncate text-[13px] text-slate-500">
                         {snow ? (
                           <span className="tabular mr-1.5 inline-flex items-center gap-0.5 font-medium text-sky-700">

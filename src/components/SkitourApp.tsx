@@ -38,6 +38,7 @@ import { higherStarts, snowAtStart, usableDepthGrid, type CmAt, type HigherStart
 import { STORAGE_KEYS, usePersistentState } from '@/lib/storage';
 import { holdTitle, tourTitle } from '@/lib/doc-title';
 import {
+  carefulUpTo,
   cutFromTurn,
   cutRange,
   rateCut,
@@ -48,6 +49,7 @@ import {
   type RouteCut,
   type TurnSuggestion,
 } from '@/lib/trim';
+import { shownVerdicts } from '@/lib/verdict';
 import type {
   DangerLevel,
   DangerSubdivision,
@@ -91,7 +93,7 @@ import TourListPanel, {
   type TourFilters,
   type VerdictState,
 } from './TourListPanel';
-import { IconButton, Spinner, cx, riskLabel, type LiveNote } from './ui';
+import { IconButton, Spinner, cx, verdictText, type LiveNote } from './ui';
 
 const TourMap = dynamic(() => import('@/components/map/TourMap'), {
   ssr: false,
@@ -105,7 +107,7 @@ const CH_BBOX: [number, number, number, number] = [5.9, 45.8, 10.5, 47.85];
 const LINES_LOAD_ZOOM = 9.5;
 const EMPTY_TOURS: TourIndexEntry[] = [];
 const EMPTY_STATIONS: SnowStation[] = [];
-const EMPTY_RATINGS: Record<string, RiskClass> = {};
+const NO_VERDICTS: ReturnType<typeof shownVerdicts> = { ratings: {}, upTo: {} };
 const EMPTY_ALTS: MapAltRoute[] = [];
 const EMPTY_HIGHER: HigherStart[] = [];
 const SUB_RANK: Record<string, number> = { minus: 0, neutral: 1, plus: 2 };
@@ -289,9 +291,6 @@ export default function SkitourApp() {
     return day.date > zurichDate(t) ? dayNoteText(day) : null;
   }, [bulletin, day]);
   const dayAhead = !!dayNote;
-  // One switch greys the list, map pins and clusters, alternatives, search, the route picker, a section's joined
-  // routes and the "Start higher" rows: today's verdicts never stand in for a day the bulletin doesn't cover.
-  const ratings: Record<string, RiskClass> = ratingsOk && !dayAhead ? ratingsData.ratings : EMPTY_RATINGS;
 
   const reloadBulletin = bulletinState.reload;
   const reloadRatings = ratingsState.reload;
@@ -360,6 +359,16 @@ export default function SkitourApp() {
     const t = setTimeout(() => setNow(Date.now()), wait + 1000);
     return () => clearTimeout(t);
   }, [validToMs]);
+
+  // One switch greys the list, map pins and clusters, alternatives, search, the route picker, a section's joined
+  // routes and the "Start higher" rows: today's verdicts never stand in for a day the bulletin doesn't cover.
+  // `upTo`: tours shown as Be careful only up to a height (m), the top is Not today. Like the turnaround on the tour
+  // page only with a current bulletin; otherwise they stay Not today.
+  const currentBulletin = !expired && !bulletinState.error;
+  const { ratings, upTo } = useMemo(
+    () => (ratingsOk && !dayAhead && ratingsData ? shownVerdicts(ratingsData, currentBulletin) : NO_VERDICTS),
+    [ratingsOk, dayAhead, ratingsData, currentBulletin],
+  );
   const expiredRefreshFor = useRef<string | null>(null);
   useEffect(() => {
     if (!expired || !bulletin || expiredRefreshFor.current === bulletin.validTo) return;
@@ -539,14 +548,16 @@ export default function SkitourApp() {
       arr.push({
         entry: t,
         cls,
-        rank: LIST_ORDER[cls],
+        upTo: upTo[t.id] ?? null,
+        // Be careful up to a height only: after the tours that are Be careful to the top
+        rank: LIST_ORDER[cls] + (upTo[t.id] != null ? 0.5 : 0),
         dist: dx * dx + dy * dy,
       });
     }
     // Verdict first, then distance: snow never lifts a tour above a safer one.
     arr.sort((a, b) => a.rank - b.rank || a.dist - b.dist);
     return arr;
-  }, [inView, bbox, ratings, anyFilter, passes, filters.saved, favIds, entryById]);
+  }, [inView, bbox, ratings, upTo, anyFilter, passes, filters.saved, favIds, entryById]);
 
   const mapTours = useMemo(() => {
     if (!index) return EMPTY_TOURS;
@@ -710,13 +721,16 @@ export default function SkitourApp() {
   }, [bulletin, rg]);
 
   // Until the route file is in (or if it fails), show the tour's verdict from the list, which the map shows too.
-  const listCls = selectedId ? ratings[selectedId] : undefined;
+  const listUpTo = selectedId ? upTo[selectedId] ?? null : null;
+  const listCls = listUpTo != null ? 'red' : selectedId ? ratings[selectedId] : undefined; // the full tour's own
   const fallbackRisk: TourRisk | null = useMemo(() => {
     if (!bulletin || !listCls || listCls === 'unknown') return null;
     const lvl = rg ? regionDangerLevel(bulletin, rg) : null;
     return { cls: listCls, score: 0, level: lvl?.level ?? 0, sub: lvl?.sub, redM: 0, orangeM: 0, problems: [], reasons: [] };
   }, [bulletin, listCls, rg]);
   const selectedRisk: TourRisk | null = trackRisk ?? fallbackRisk;
+  // Only the top is red: Be careful up to this height (from the track, like the list's value from the server).
+  const carefulTo = trackRisk && detail ? carefulUpTo(detail, trackRisk, suggestion) : trackRisk ? null : listUpTo;
   const verdictLoading =
     // The bulletin is catching up with newer ratings: its verdict would be out of date.
     (behind === 'bulletin' && catchingUp) ||
@@ -837,13 +851,13 @@ export default function SkitourApp() {
   );
   const mapSelected = useMemo(() => {
     if (!detail || !track) return null;
-    if (!range) return { detail, track };
+    if (!range) return { detail, track, upTo: carefulTo };
     // Your route in its own colours, the part above your turnaround in grey (also while it can't be rated yet). The summit
     // marker keeps the full tour's verdict: `risk` stays the full track's.
     const samples =
       cutRating?.track.samples ?? track.samples.map((c, i) => (i >= range[0] && i <= range[1] ? c : 'unknown'));
-    return { detail, track: { ...track, samples }, range };
-  }, [detail, track, range, cutRating]);
+    return { detail, track: { ...track, samples }, range, upTo: carefulTo };
+  }, [detail, track, range, cutRating, carefulTo]);
   const snowStations = layers.overlays.snow ? snowState.data?.stations ?? EMPTY_STATIONS : EMPTY_STATIONS;
 
   // Refresh live data when the app comes back to the foreground (TTL-gated in data.ts); retry what failed.
@@ -900,13 +914,13 @@ export default function SkitourApp() {
       const routes: PickerRoute[] = [];
       for (const id of ids) {
         const e = entryById.get(id);
-        if (e) routes.push({ entry: e, cls: e.x === 1 ? 'unknown' : ratings[id] ?? 'unknown' });
+        if (e) routes.push({ entry: e, cls: e.x === 1 ? 'unknown' : ratings[id] ?? 'unknown', upTo: upTo[id] });
       }
       routes.sort((a, b) => (a.entry.x === 1 ? 1 : 0) - (b.entry.x === 1 ? 1 : 0));
       if (routes.length === 1) openTour(routes[0].entry.id);
       else if (routes.length > 1) setPicker(routes.slice(0, 12));
     },
-    [entryById, ratings, openTour],
+    [entryById, ratings, upTo, openTour],
   );
   const closePicker = useCallback(() => setPicker(null), []);
   const pickRoute = useCallback(
@@ -1004,7 +1018,7 @@ export default function SkitourApp() {
   const share = useCallback(async () => {
     if (!selectedId || !info) return;
     const url = `${window.location.origin}${window.location.pathname}?tour=${encodeURIComponent(selectedId)}`;
-    const verdict = selectedRisk && selectedRisk.cls !== 'unknown' && !verdictLoading ? riskLabel(selectedRisk.cls) : '';
+    const verdict = selectedRisk && selectedRisk.cls !== 'unknown' && !verdictLoading ? verdictText(carefulTo != null ? 'orange' : selectedRisk.cls, carefulTo) : '';
     const which =
       bulletinStale && bulletin ? `the bulletin from ${fmtRelativeDayTime(bulletin.publicationTime)}` : 'today’s bulletin';
     // A section's name is the nearest SAC summit, not its top: no height after it.
@@ -1023,7 +1037,7 @@ export default function SkitourApp() {
     } catch {
       notify('Couldn’t copy the link');
     }
-  }, [selectedId, info, isSection, selectedRisk, verdictLoading, bulletinStale, bulletin, notify]);
+  }, [selectedId, info, isSection, selectedRisk, carefulTo, verdictLoading, bulletinStale, bulletin, notify]);
 
   /** The selected route as a GPX file: your own version of it if you set one. */
   const gpxFile = useCallback((): File | null => {
@@ -1199,6 +1213,8 @@ export default function SkitourApp() {
       onRetryIndex={indexState.reload}
       routes={routeGroup}
       ratings={ratings}
+      upTo={upTo}
+      carefulTo={carefulTo}
       onSelectRoute={onSelectTour}
       cut={detailCut}
       onCutChange={onCutChange}
@@ -1266,6 +1282,7 @@ export default function SkitourApp() {
         indexLoading={indexStatus === 'loading'}
         sectionIndex={sectionIndex}
         ratings={ratings}
+        upTo={upTo}
         regionNames={regionNames}
         onPickTour={(t) => openTour(t.id)}
         onPickSection={onPickSection}
@@ -1284,6 +1301,7 @@ export default function SkitourApp() {
           <TourMap
             tours={mapTours}
             ratings={ratings}
+            upTo={upTo}
             selectedId={selectedId}
             selected={mapSelected}
             alternatives={alternatives}

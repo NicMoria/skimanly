@@ -294,6 +294,28 @@ export function suggestTurn(
   return null;
 }
 
+/** "Only the top is red": the suggested turnaround keeps at least this share of the climb from the start to the top. */
+export const SUMMIT_ONLY_MIN_SHARE = 2 / 3;
+
+/**
+ * The height (m) up to which a Not today tour is Be careful, because only its top is red; null for every other tour.
+ * It is the turnaround of suggestTurn, so the part below it is rated by the same engine, padding and foot-of-the-slope
+ * rules included. Not from level 4 up (4 accidents: untested, so it stays Not today). It holds up to that height only: show it wherever the milder verdict shows. (Accidents, BACKTEST.md
+ * section 8: up to the turnaround these tours do as well as Be careful tours, with the top included clearly worse.)
+ */
+export function carefulUpTo(
+  detail: Pick<TourDetail, 'el'>,
+  full: Pick<TourRisk, 'cls' | 'level'>,
+  suggestion: TurnSuggestion | null,
+): number | null {
+  if (full.cls !== 'red' || full.level >= 4 || !suggestion) return null;
+  const start = detail.el[0];
+  let top = -Infinity;
+  for (const e of detail.el) if (e > top) top = e;
+  if (!(top > start)) return null;
+  return (detail.el[suggestion.turn] - start) / (top - start) >= SUMMIT_ONLY_MIN_SHARE ? suggestion.rating.top : null;
+}
+
 /**
  * A copy of the track holding only the travelled part (for the GPX download): its end is labelled as your
  * turnaround (not the summit), and ascent / time are those of your part, not the full tour's.

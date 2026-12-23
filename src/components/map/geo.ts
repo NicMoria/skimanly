@@ -195,10 +195,14 @@ export function summitGroups(tours: readonly TourIndexEntry[]): SummitGroups {
 }
 
 /**
- * Tour points. Properties: id, name, el, cls (verdict), d, sg (summit group: the id of the tour labelling the summit)
+ * Tour points. Properties: id, name, el, cls (verdict), top (1 = Be careful only up to a height, the top is Not today), d, sg (summit group: the id of the tour labelling the summit)
  * and lb (1 = carries the summit's label; summitGroups). Every tour keeps its point.
  */
-export function toursToGeoJSON(tours: TourIndexEntry[], ratings: Record<string, RiskClass>): FC {
+export function toursToGeoJSON(
+  tours: TourIndexEntry[],
+  ratings: Record<string, RiskClass>,
+  upTo: Record<string, number> = {},
+): FC {
   const groups = summitGroups(tours);
   const features: Pt[] = new Array(tours.length);
   for (let i = 0; i < tours.length; i++) {
@@ -211,6 +215,7 @@ export function toursToGeoJSON(tours: TourIndexEntry[], ratings: Record<string, 
         name: t.n,
         el: Math.round(t.el),
         cls: ratings[t.id] ?? 'unknown',
+        top: upTo[t.id] != null ? 1 : 0,
         d: t.d,
         sg: groups.sg[i],
         lb: groups.lb[i],

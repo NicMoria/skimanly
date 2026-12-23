@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { fmtM } from '@/lib/format';
 import { DANGER_COLORS, DANGER_LABEL, RISK_COLORS, RISK_LABEL, formatLevel } from '@/lib/risk';
 import type { DangerLevel, DangerSubdivision, RiskClass } from '@/lib/types';
 
@@ -40,6 +41,11 @@ export function riskLabel(cls: RiskClass): string {
   return (RISK_LABEL as Record<string, string>)[cls] ?? 'No rating';
 }
 
+/** The verdict in words; with `upTo` the height it holds for, and that the top is Not today. */
+export function verdictText(cls: RiskClass, upTo?: number | null): string {
+  return upTo == null ? riskLabel(cls) : `${riskLabel(cls)} up to ${fmtM(upTo)}, ${riskLabel('red')} above`;
+}
+
 export function dangerColor(level: number): string {
   return (DANGER_COLORS as Record<number, string>)[level] ?? '#cbd5e1';
 }
@@ -54,21 +60,38 @@ export function RiskMark({
   size = 28,
   className,
   title,
+  upTo,
 }: {
   cls: RiskClass;
   size?: number;
   className?: string;
   title?: string;
+  /** Be careful only up to this height (m), the top is Not today: a red ring, and the height in the name. */
+  upTo?: number | null;
 }) {
   const Icon = RISK_ICON[cls];
   return (
     <span
       className={cx('inline-flex shrink-0 items-center justify-center rounded-full', className)}
-      style={{ width: size, height: size, background: riskColor(cls) }}
+      style={{
+        width: size,
+        height: size,
+        background: riskColor(cls),
+        ...(upTo != null ? { boxShadow: `0 0 0 ${size >= 26 ? 2.5 : 2}px ${riskColor('red')}` } : {}),
+      }}
       role="img"
-      aria-label={title ?? riskLabel(cls)}
+      aria-label={title ?? verdictText(cls, upTo)}
     >
       <Icon size={Math.round(size * 0.58)} strokeWidth={2.4} color="#fff" aria-hidden />
+    </span>
+  );
+}
+
+/** "Up to 2535 m" next to a tour that is Be careful only up to there. */
+export function UpToTag({ m, className }: { m: number; className?: string }) {
+  return (
+    <span className={cx('tabular font-semibold', className)} style={{ color: RISK_INK.orange }}>
+      Up to {fmtM(m)}
     </span>
   );
 }

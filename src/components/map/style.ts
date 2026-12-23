@@ -251,6 +251,9 @@ const verdictColor: ExpressionSpecification = [
   RISK_COLORS.unknown,
 ];
 
+/** White, or red around an orange point: Be careful only up to a height, the top is Not today. */
+const verdictRing: ExpressionSpecification = ['case', ['==', ['get', 'top'], 1], RISK_COLORS.red, '#ffffff'];
+
 /** Share of a cluster in twelfths; any red/orange member always shows as at least one slice. */
 const twelfths = (key: 'g' | 'o' | 'r', atLeastOne: boolean): ExpressionSpecification => {
   const share: ExpressionSpecification = ['round', ['*', 12, ['/', ['get', key], ['get', 'point_count']]]];
@@ -669,7 +672,7 @@ export function buildStyle(overlays: MapOverlays, opts: { snowGrid?: boolean } =
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4.5, 12, 6.2, 15, 7.8],
         'circle-color': verdictColor,
-        'circle-stroke-color': '#ffffff',
+        'circle-stroke-color': verdictRing,
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 13, 2.2],
         'circle-opacity-transition': { duration: 300 },
         'circle-stroke-opacity-transition': { duration: 300 },
@@ -737,7 +740,7 @@ export function buildStyle(overlays: MapOverlays, opts: { snowGrid?: boolean } =
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 10.5, 14, 12.5],
         'circle-color': verdictColor,
-        'circle-stroke-color': '#ffffff',
+        'circle-stroke-color': verdictRing,
         'circle-stroke-width': 3,
       },
     },
