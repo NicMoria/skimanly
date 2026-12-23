@@ -44,7 +44,8 @@ and improve the verdicts.
 | The same, plus each problem at its own danger level (BACKTEST.md, section 6) | 57,235 | 70,460 | 28,881 |
 | The same, plus up to 100 m of steep ground beside the route at effective level 1 | 57,235 | 68,228 | 31,052 |
 | The same, with corrected heights and aspects | 57,857 | 68,446 | 30,241 |
-| **The same, with Be careful up to a height where only the top is red (BACKTEST.md, section 8; now)** | **41,324** | **84,979, of which 16,533 up to a height** | **30,241** |
+| The same, with Be careful up to a height where only the top is red (BACKTEST.md, section 8) | 41,324 | 84,979, of which 16,533 up to a height | 30,241 |
+| **The same, with the slope right above the track (BACKTEST.md, section 9; now)** | **41,755** | **88,064, of which 16,102 up to a height** | **26,825** |
 | C. B, plus level 1 as in SLF's chart | 62,413 | 71,242 | 23,130 |
 
 ## Why accidents alone are not enough

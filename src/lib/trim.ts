@@ -1,4 +1,4 @@
-import { gradeSlopeCap, rateTrack } from './risk';
+import { gradeSlopeCap, hasLevel, rateTrack, redAbove } from './risk';
 import { isSectionId } from './section';
 import type { BulletinSummary, RiskClass, TourDetail, TourRisk, TrackRisk } from './types';
 
@@ -82,6 +82,8 @@ export function sliceDetail(detail: TourDetail, p0: number, p1: number, top: num
     asp: s(detail.asp),
     sc: s(detail.sc),
     nc: s(detail.nc),
+    ...(detail.up ? { up: s(detail.up) } : {}),
+    ...(detail.up100 ? { up100: s(detail.up100) } : {}),
     ri: s(detail.ri),
     start: { ...detail.start, lat: detail.lat[p0], lon: detail.lon[p0], el: detail.el[p0] },
     summit: { ...detail.summit, lat: detail.lat[top], lon: detail.lon[top], el: detail.el[top] },
@@ -226,6 +228,9 @@ export interface TurnSuggestion {
  *   beside the track; each can only push the turnaround further back): the turnaround and its padding lie at least
  *   SUGGEST_MIN_DROP_M lower than the first red sample, and have no ground on or near the track (sc / nc, ≈75 m) as
  *   steep as the gentlest red sample of the full route.
+ * - And never right below a slope that is red today (rule 5d): none within 100 m above it (up100, redAbove).
+ * - Where part of the way has no danger level today, a cut that is "No verdict" but for the warning of rule 5d doesn't
+ *   qualify either: a warning can't stand in for the missing level.
  * - Never for network sections (sn-*): only part of the way there is rated (src/lib/section.ts).
  * - The turnaround is stored as a cut (cutFromTurn) and rated from it, so using it gives exactly this rating.
  */
@@ -250,6 +255,8 @@ export function suggestTurn(
   let redSc = Infinity;
   for (let j = firstRed; j < n; j++)
     if (full.samples[j] === 'red') redSc = Math.min(redSc, Math.min(detail.sc?.[j] ?? 0, cap));
+  const underRed = redAbove(detail, regions, bulletin);
+  const leveled = hasLevel(detail, regions, bulletin);
   const steepAt = (j: number) => Math.max(detail.sc?.[j] ?? 0, detail.nc?.[j] ?? 0);
 
   let last = -1;
@@ -284,11 +291,19 @@ export function suggestTurn(
     // Not at the foot of the red part: well below where it starts, and no ground as steep as it nearby.
     let top = -Infinity;
     let steep = 0;
+    let under = false;
     for (let j = turn; j <= p1; j++) {
+      if (underRed(j)) under = true;
       if (el[j] > top) top = el[j];
       steep = Math.max(steep, steepAt(j));
     }
-    if (!(el[firstRed] - top >= SUGGEST_MIN_DROP_M) || steep >= redSc) continue;
+    if (!(el[firstRed] - top >= SUGGEST_MIN_DROP_M) || steep >= redSc || under) continue;
+    let gap = false;
+    for (let j = 0; j <= p1 && !gap; j++) gap = !leveled(j);
+    if (gap && cls === 'orange') {
+      const without5d = rateCutParts({ ...detail, up: el.map(() => 0) }, cutFromTurn(detail, i), regions, bulletin);
+      if (without5d?.rating.risk.cls === 'unknown') continue;
+    }
     return { turn, rating, firstRed };
   }
   return null;

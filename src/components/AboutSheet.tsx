@@ -8,7 +8,7 @@ import { RiskMark } from './ui';
 
 const GRM: { level: number; name: string; caution: string; avoid: string }[] = [
   { level: 1, name: 'Low', caution: '45° and steeper', avoid: '—' },
-  { level: 2, name: 'Moderate', caution: '35–40°', avoid: '40° and steeper' },
+  { level: 2, name: 'Moderate', caution: '35–40°, or right below 35°', avoid: '40° and steeper' },
   { level: 3, name: 'Considerable', caution: '30–35°, or steep slopes close by', avoid: '35° and steeper' },
   { level: 4, name: 'High', caution: 'Below 30° near steep slopes', avoid: '30° and steeper' },
   { level: 5, name: 'Very high', caution: '—', avoid: 'All terrain' },
@@ -187,9 +187,16 @@ export default function AboutSheet({ open, onClose, garmin = null }: { open: boo
             avalanches can start far away from you.
           </p>
           <p className="mt-3">
+            The slope right above you is the one that can bury you, even when your track is gentle. So the app looks
+            up to 50 m up the hill: where the level counts as 2 or more, 100 m or more of route right below slopes of
+            35° and steeper makes a tour <em>Be careful</em>. What counts is the way that slope faces, not your track.
+            A shorter stretch gives a warning in the details.
+          </p>
+          <p className="mt-3">
             If only the top of a <em>Not today</em> tour is red and you can climb at least two thirds of the way
             before it, the tour is <em>Be careful up to</em> the height where you should turn around. That height is
-            at least 100 m of route and 50 m of climb before the red part. At level 4 the tour stays{' '}
+            at least 100 m of route and 50 m of climb before the red part, and never right below a slope that is too steep
+            for the day. At level 4 the tour stays{' '}
             <em>Not today</em>.
           </p>
           <p className="mt-3">

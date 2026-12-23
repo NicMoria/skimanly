@@ -91,6 +91,12 @@ export interface TourIndexEntry {
    */
   fs?: number[];
   /**
+   * Where the track itself is under 35° but has ≥ 35° right above it (TourDetail.up), as flat groups of 7 sorted like `f`:
+   * [regionIdx, elevBand, aspectIdx, sc, class above, directions above (bit mask), metres]. Omitted when there is none.
+   * Only in the server-side full index.
+   */
+  fu?: number[];
+  /**
    * 1 = a network section: a swisstopo ski-route line without an SAC description, grade or time.
    * Sections are not tours: they live in /data/tour-lines.json, never in the tour list, and open from the map.
    */
@@ -146,6 +152,13 @@ export interface TourDetail {
    * on a short, isolated step with a way around it over ground below class T. Omitted when the track has none.
    */
   st?: (0 | 3 | 4 | 5)[];
+  /**
+   * The slope right above each sample (scripts/above.mjs): the steepest ground that would slide onto the track, within
+   * 50 m (`up`) and within 100 m (`up100`). 0 = nothing from 35° up, else slope class (2–5) + 8 × bit mask of the ways it
+   * faces (bit 0 = N … 7 = NW). Missing in files older than December 2026: then all of `nc` counts as above.
+   */
+  up?: number[];
+  up100?: number[];
   wz: string[]; // names of wildlife rest zones crossed ([] if none)
   stations: string[]; // up to 3 nearest SLF IMIS snow station codes, nearest first
   joins?: string[]; // sections only: up to 3 st- ids of the described tours this section meets (an end within 20 m of the track, or the SAC summit / start place it reaches), SAC first, nearest first

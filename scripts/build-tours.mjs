@@ -58,8 +58,9 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
-import { HEIGHTS_SOURCE, openHeights } from './heights.mjs';
+import { HEIGHTS_SOURCE, openHeights, wgs84ToLv95 } from './heights.mjs';
 import { buildLines, decodePolyline, sectionSearchFile, sectionSummitsFile } from './lines.mjs';
+import { ABOVE_FAR_M, ABOVE_REACH_M, aboveGroups, aboveProblems, slopeAbove } from './above.mjs';
 import { STEP_MIN_CLASS, STEP_REACH_M, steepSteps, stepGroups, stepProblems, summitSamples } from './steep-steps.mjs';
 import { MAX_JOINS, describeSections, sectionTextProblems } from './section-text.mjs';
 
@@ -947,6 +948,23 @@ function trackSteps(t, minClass = STEP_MIN_CLASS) {
   }, minClass);
   return st.some((v) => v > 0) ? st : null;
 }
+/**
+ * TourDetail.up and up100 of a track with the fields of a detail file (above.mjs). Needs slopeTileKeys downloaded and the
+ * heights loaded with ABOVE_REACH_M; a missing tile is an error, never "nothing above".
+ */
+function trackAbove(t) {
+  const pairs = t.lat.map((lat, i) => {
+    const { px, py, res } = slopePixel(lat, t.lon[i]);
+    const classAt = (e, n) => {
+      const [x, y] = [Math.floor(px + e / res), Math.floor(py - n / res)];
+      if (!slopeOnDisk(x >> 8, y >> 8)) throw new Error(`${t.id}: slope tile ${x >> 8}/${y >> 8} missing`);
+      return slopeClassAt(x, y);
+    };
+    const [x, y] = heights.local(wgs84ToLv95(lat, t.lon[i]));
+    return slopeAbove({ at: heights.at, x, y, classAt });
+  });
+  return { up: pairs.map((p) => p[0]), up100: pairs.map((p) => p[1]) };
+}
 /** Global z14 pixel of a point and the metres per pixel there. */
 function slopePixel(lat, lon) {
   const [px, py] = lonLatToPixel(lon, lat, SLOPE_Z);
@@ -981,7 +999,7 @@ function demTileKeys(lat, lon, set) {
 }
 function slopeTileKeys(lat, lon, set) {
   const [px, py] = lonLatToPixel(lon, lat, SLOPE_Z);
-  const r = Math.max(NC_RADIUS_M, STEP_REACH_M) / groundRes(lat, SLOPE_Z) + 2 * OPEN_RADIUS_PX + 1;
+  const r = Math.max(NC_RADIUS_M, STEP_REACH_M, ABOVE_FAR_M) / groundRes(lat, SLOPE_Z) + 2 * OPEN_RADIUS_PX + 1;
   for (let ty = Math.floor((py - r) / 256); ty <= Math.floor((py + r) / 256); ty++)
     for (let tx = Math.floor((px - r) / 256); tx <= Math.floor((px + r) / 256); tx++) set.add(`${tx}/${ty}`);
 }
@@ -1025,7 +1043,7 @@ function terrainDem(t) {
  */
 async function finalHeights(list) {
   const rounded = list.map((t) => ({ lat: t.lat.map(r5), lon: t.lon.map(r5), sc: t.sc }));
-  await heights.load(rounded, { onProgress: (n, of) => n % 500 === 0 && log(`  height tiles ${n}/${of}`) });
+  await heights.load(rounded, { reach: ABOVE_REACH_M, onProgress: (n, of) => n % 500 === 0 && log(`  height tiles ${n}/${of}`) });
   list.forEach((t, i) => {
     try {
       Object.assign(t, heights.track(rounded[i]));
@@ -1796,6 +1814,11 @@ function pickStations(t, hsStations) {
     .map((x) => x.code);
 }
 
+/** An index entry as the browser gets it: without the server-only terrain fields. */
+function publicEntry({ f, rr, fs: _fs, fu, ...rest }) {
+  return rest;
+}
+
 /** TourIndexEntry.f from a track as written to its detail file ({ d, el, asp, sc, nc, ri }). */
 function fingerprint(t) {
   const n = t.el.length;
@@ -2313,6 +2336,9 @@ async function build() {
     };
     const st = trackSteps({ sc, d: t.d, lat: t.lat.map(r5), lon: t.lon.map(r5), summit: entry }); // as in the detail file
     if (st) entry.fs = stepGroups({ st, el: elInt, asp: t.asp, sc, ri: riFinal, d: t.d });
+    const above = trackAbove({ id: t.id, lat: t.lat.map(r5), lon: t.lon.map(r5) });
+    const fu = aboveGroups({ ...above, el: elInt, asp: t.asp, sc, ri: riFinal, d: t.d });
+    if (fu.length) entry.fu = fu;
     index.push(entry);
     details.push({
       id: t.id,
@@ -2333,6 +2359,7 @@ async function build() {
       sc,
       nc,
       ri: riFinal,
+      ...above,
       ...(st ? { st } : {}),
       wz: t.wz,
       stations: t.stations,
@@ -2393,6 +2420,7 @@ async function build() {
       sc: s.sc,
       nc: s.nc,
       ri: riFinal,
+      ...trackAbove({ id: s.id, lat: s.lat.map(r5), lon: s.lon.map(r5) }),
       ...(st ? { st } : {}),
       wz: s.wz,
       stations: s.stations,
@@ -2438,7 +2466,7 @@ async function build() {
   for (const d of allDetails) writeAtomic(path.join(OUT, 'tours', `${d.id}.json`), JSON.stringify(d));
   fs.mkdirSync(path.dirname(FULL_INDEX), { recursive: true });
   writeAtomic(FULL_INDEX, JSON.stringify(indexFile));
-  const publicIndex = { ...indexFile, tours: indexFile.tours.map(({ f, rr, fs: _fs, ...rest }) => rest) };
+  const publicIndex = { ...indexFile, tours: indexFile.tours.map(publicEntry) };
   writeAtomic(path.join(OUT, 'tours-index.json'), JSON.stringify(publicIndex));
   const simp = simplifyRegions(src.regionsGeo);
   writeAtomic(path.join(OUT, 'regions.geojson'), JSON.stringify(simp.geo));
@@ -2490,7 +2518,7 @@ function detailProblems(t, d, nRegions) {
   if (d.id !== t.id || d.name !== t.n || d.route !== t.r) out.push(`${t.id}: detail/index mismatch`);
   if (d.difficulty !== t.d || d.time !== t.t || d.gain !== t.g || d.summit?.el !== t.el || d.summit?.lat !== t.lat || d.summit?.lon !== t.lon)
     out.push(`${t.id}: detail/index mismatch (grade, time, gain or summit)`);
-  out.push(...stepProblems(d));
+  out.push(...stepProblems(d), ...aboveProblems(d));
   if (Math.max(...d.sc) !== t.mx) out.push(`${t.id}: mx mismatch`);
   const si = d.lat.findIndex((la, i) => la === d.summit?.lat && d.lon[i] === d.summit?.lon);
   if (si < 0) out.push(`${t.id}: summit is not a track sample`);
@@ -2614,7 +2642,7 @@ function validate(buildInfo) {
   const diffMx = {};
   for (const t of idx.tours) {
     for (const k of KEYS) if (!(k in t)) problems.push(`${t.id}: missing key ${k}`);
-    if (Object.keys(t).filter((k) => k !== 'fs').length !== KEYS.length) problems.push(`${t.id}: unexpected keys`); // fs: only with a step
+    if (Object.keys(t).filter((k) => k !== 'fs' && k !== 'fu').length !== KEYS.length) problems.push(`${t.id}: unexpected keys`); // fs: only with a step, fu: only with a slope above
     if (ids.has(t.id)) problems.push(`duplicate id ${t.id}`);
     ids.add(t.id);
     if (!t.n) problems.push(`${t.id}: empty name`);
@@ -2683,6 +2711,7 @@ function validate(buildInfo) {
     trackEnds.set(t.id, [d.lat[0], d.lon[0], d.lat[L - 1], d.lon[L - 1]]);
     if (JSON.stringify(regionRanges(d.ri, d.el)) !== JSON.stringify(t.rr)) problems.push(`${t.id}: rr does not match the track`);
     if (JSON.stringify(stepGroups(d)) !== JSON.stringify(t.fs ?? [])) problems.push(`${t.id}: fs does not match the track`);
+    if (JSON.stringify(aboveGroups(d)) !== JSON.stringify(t.fu ?? [])) problems.push(`${t.id}: fu does not match the track`);
     for (let i = 0; i < L; i++) {
       if (d.sc[i] >= 1) {
         steepSamples++;
@@ -2911,6 +2940,8 @@ export {
   slopeOpened,
   slopeTileKeys,
   trackSteps,
+  trackAbove,
+  publicEntry,
   regionOrder,
   prefixBreak,
   chainParts,

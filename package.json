@@ -12,6 +12,7 @@
     "build:lines": "node scripts/build-lines.mjs",
     "build:steps": "node scripts/build-steps.mjs",
     "build:heights": "node scripts/build-heights.mjs",
+    "build:above": "node scripts/build-above.mjs",
     "build:snowgrid": "node scripts/build-snow-grid.mjs"
   },
   "dependencies": {

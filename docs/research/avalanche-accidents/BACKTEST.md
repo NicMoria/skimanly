@@ -1,6 +1,6 @@
 # Backtest: the app's rules against 3,451 recorded accidents
 
-22 December 2026, sections 2, 6 and 7 updated on 23 December with corrected tour heights and aspects. Data: `data/accidents-enriched.csv`. Scripts: `backtest.py`, `replay-verdicts.mjs`. Sources: [SOURCES.md](SOURCES.md).
+22 December 2026, sections 2, 6 and 7 updated and 8 and 9 added on 23 December. Data: `data/accidents-enriched.csv`. Scripts: `backtest.py`, `replay-verdicts.mjs`. Sources: [SOURCES.md](SOURCES.md).
 
 ## Result in short
 
@@ -9,6 +9,7 @@
 | Is a tour whose only too-steep part is a short, avoidable step safer than one with more of it? | Not shown. Only 5 to 8 accident tours are of this kind | Orange instead of red at levels 1–2, under strict limits, because the way around itself is not too steep. Never green |
 | Is a small steep slope less dangerous to step on than a big one? | Not shown, unless the whole ≥ 30° slope is small | Size alone gives no relief; there must be a way around |
 | May 35–40° be orange on a 3− day? | Not supported | The easing of 22 December is taken back |
+| Is the slope right above the track the danger, even when the track is gentle? | **Yes.** Tours with 100 m or more of it had 2.9 times the odds of other green tours | Be careful from level 2; a turnaround never lies below a slope that is too steep that day |
 | Does snow or wind at the nearest station add to the bulletin? | Not at level 3. At level 2 maybe, too few cases | Nothing; a lead for later |
 
 "Odds" compare tours: 1.7 means that tours of this kind turned up at accident sites 1.7 times as often as tours without
@@ -184,6 +185,46 @@ the climb, compared with orange tours:
 - The share was not picked for its result: with 80, 75, 60 and 50 % of the climb the first row gives 0.77, 0.75, 0.58 and 0.54,
   the second 1.53, 1.65, 1.50 and 1.52.
 - Level 4 stays Not today: only 4 of the 760 accidents, none near such a tour.
+
+## 9. The slope right above the track
+
+The app knew how steep the ground is within 75 m, but not whether it lies above or below the track. At level 2 it ignored
+it. Now each track point also has the steepest ground (≥ 35°) that would slide onto it.
+
+**Along the same tour**, how much more often did accidents happen at stretches of gentle track (< 35°) with such ground above
+than elsewhere (749 accidents)?
+
+| Ground above | Within 50 m | 50–100 m | 100–200 m |
+|---|---|---|---|
+| 35–40° | 13.3 (9.8–18.0) | 7.1 | 2.7 for both (1.9–3.7) |
+| ≥ 40° | 14.4 (9.7–21.3) | 7.6 | |
+
+It holds at level 2 and at level 3. Part of it is built in: accident points mark the slope that slid.
+
+**Between tours** (same method as section 6, 760 accidents): green tours that become orange, against those that stay green.
+
+| Rule, from effective level 2, ≤ 50 m above, by the way the slope faces | Odds | Before / from 2014 | Green ratings |
+|---|---|---|---|
+| ≥ 35°, 30 m of track or more | 2.26 (1.34–3.81) | 2.14 / 2.33 | −23 % |
+| **≥ 35°, 100 m of track or more** | **2.91 (1.70–4.99)** | **2.40 / 3.29** | **−11 %** |
+| ≥ 35°, 200 m of track or more | 2.10 (0.99–4.44) | 1.32 / 2.80 | −5 % |
+| ≥ 40°, 30 m of track or more | 1.09 (0.51–2.30) | 1.30 / 0.97 | −9 % |
+
+- **In: the second row.** These tours do as badly as the ones that were orange already (2.86). The first row costs twice as
+  many green tours, and those with only 30–99 m can't be told from green ones (1.55, 0.79–3.03): they stay green, with a
+  warning.
+- 100 m was the best of six lengths tried (30, 60, 100, 150, 200, 300 m), so 2.91 is probably a bit too high. All six give 1.9
+  to 2.9.
+- **Not in: red at level 3** for 35° right above. 1.33 (0.95–1.86) against orange, and a fifth more red tours (measured with a first version, without the
+  direction of the slope).
+- **Nothing got milder.** Steep ground beside or below the track still counts at level 3: tours freed by "only what is above"
+  did 2.97 times as badly as green ones (1.59–5.55). A small slope above is no safer than a big one.
+
+**Turnarounds** ("Be careful up to X m"): 3,377 of 16,533 lay within 100 m below ground that was red that day. Now none does:
+2,946 moved to another height (mostly lower, by 18 m in the middle), 431 tours are Not today again. Up to the new turnarounds the
+tours still do at least as well as orange ones (0.67, 0.49–0.91).
+
+50 bulletin days: green 30,241 → 26,825, orange 68,446 → 71,962, red unchanged.
 
 ## Still open
 

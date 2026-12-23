@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { compactBulletin } from '@/lib/bulletin';
-import { gradeSlopeCap, rateTrack } from '@/lib/risk';
+import { gradeSlopeCap, rateTrack, redAbove } from '@/lib/risk';
 import {
   MIN_CUT_M,
   SUGGEST_BACK_M,
@@ -60,6 +60,10 @@ function check(detail: TourDetail, regions: string[], b: BulletinSummary, s: Tur
   const redSc = Math.min(...t.samples.flatMap((c, i) => (c === 'red' ? [Math.min(detail.sc[i], cap)] : [])));
   for (let i = s.turn; i <= p1; i++)
     if (Math.max(detail.sc[i], detail.nc[i]) >= redSc) bad.push(`ground as steep as the red part at ${i}`);
+  // never right below a slope that is red today, and never "No verdict" but for the warning about such a slope (rule 5d)
+  const under = redAbove(detail, regions, b);
+  for (let i = s.turn; i <= p1; i++) if (under(i)) bad.push(`right below a red slope at ${i}`);
+  if (rateCut({ ...detail, up: detail.el.map(() => 0) }, cutFromTurn(detail, s.turn), regions, b)?.risk.cls === 'unknown') bad.push('no level today on part of the way');
   // worth doing
   const low = Math.min(...el.slice(0, s.turn + 1));
   if (!(el[s.turn] - low >= SUGGEST_MIN_CLIMB_M)) bad.push(`climbs only ${el[s.turn] - low} m`);
@@ -255,7 +259,8 @@ describe('suggestTurn on synthetic tracks', () => {
     // 50°+ (class 5) beside the track from sample 40 up to the red part: the foot of the red slope.
     const B2 = mkBulletin({ level: 2 });
     const base = track({ steep: (i): SlopeClass => (i >= 60 ? 3 : 0) });
-    const detail = { ...base, nc: base.nc.map((c, i) => (i >= 40 ? 5 : c) as SlopeClass) };
+    const beside = { up: base.el.map(() => 0), up100: base.el.map(() => 0) }; // … not above it
+    const detail = { ...base, ...beside, nc: base.nc.map((c, i) => (i >= 40 ? 5 : c) as SlopeClass) };
     expect(rateTrack(detail, REGIONS, B2).samples.indexOf('red')).toBe(60);
     // the engine alone would rate a turnaround in there Favourable
     expect(rateCut(detail, cutFromTurn(detail, 53), REGIONS, B2)!.risk.cls).toBe('green');
@@ -265,10 +270,10 @@ describe('suggestTurn on synthetic tracks', () => {
     expect(p1).toBeLessThan(40);
     expect(check(detail, REGIONS, B2, s)).toEqual([]);
     // steep ground beside the whole climb: nothing to suggest
-    const allSteep = { ...base, nc: base.nc.map(() => 5 as SlopeClass) };
+    const allSteep = { ...base, ...beside, nc: base.nc.map(() => 5 as SlopeClass) };
     expect(suggestTurn(allSteep, REGIONS, B2)).toBeNull();
     // gentler than the red part beside the track (35–40°, class 2) doesn't push it back
-    const gentler = { ...base, nc: base.nc.map((c, i) => (i >= 40 ? Math.max(c, 2) : c) as SlopeClass) };
+    const gentler = { ...base, ...beside, nc: base.nc.map((c, i) => (i >= 40 ? Math.max(c, 2) : c) as SlopeClass) };
     expect(suggestTurn(gentler, REGIONS, B2)!.turn).toBe(53);
   });
 

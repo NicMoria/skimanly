@@ -104,6 +104,13 @@ export const ORANGE_METERS = 30;
  */
 const BESIDE_METERS = 100;
 /**
+ * Rule 5d: a track under 35° right below ground from this slope class (35°) up, judged by the way that slope faces, is
+ * exposed from effective level 2. From ABOVE_METERS of it the tour is "Be careful"; less is only said and drawn.
+ */
+const ABOVE_FROM_CLASS = 2;
+const ABOVE_FROM_LE = 2;
+const ABOVE_METERS = 100;
+/**
  * Rule 6b: a tour whose only red metres are avoidable steps (TourDetail.st, at most two per tour), at most this many in
  * total, is orange instead of red. More than that is exposure one after another: red.
  */
@@ -368,8 +375,8 @@ function isCore(cb: CBulletin, zoneMask: number, level: DangerLevel): boolean {
   return false;
 }
 
-/** 'beside': the mapped line touches terrain steeper than the route's grade allows (see gradeSlopeCap). */
-type CellKind = 'slope' | 'near' | 'beside' | 'extreme' | 'none';
+/** 'above': the slope right above the track (rule 5d). 'beside': the mapped line touches terrain steeper than the route's grade allows (see gradeSlopeCap). */
+type CellKind = 'slope' | 'above' | 'near' | 'beside' | 'extreme' | 'none';
 
 interface CellResult {
   cls: 'green' | 'orange' | 'red';
@@ -566,6 +573,61 @@ function isStep(cb: CBulletin, band: number, asp: number, scMap: number, cap: nu
   return true;
 }
 
+// ─────────────────────────── the slope above the track ───────────────────────────
+
+/** The aspects of each direction mask (TourDetail.up >> 3); none = unknown, which counts as any. */
+const ASPECTS_IN = Array.from({ length: 256 }, (_, dirs) => (dirs ? [0, 1, 2, 3, 4, 5, 6, 7].filter((a) => dirs & (1 << a)) : [-1]));
+
+/**
+ * Rule 5d: the slope of class `cls` right above the track, if it is in play today: the bulletin context at the direction
+ * it faces with the highest effective level (≥ ABOVE_FROM_LE), and the directions in play. The track's own aspect says
+ * nothing here: a path at the foot of a north face often tilts another way.
+ */
+function slopeAbove(cb: CBulletin, band: number, cls: number, dirs: number): { r: CellResult; mask: number } | null {
+  if (cls < ABOVE_FROM_CLASS) return null;
+  let r: CellResult | null = null;
+  let mask = 0;
+  for (const a of ASPECTS_IN[dirs & 255]) {
+    const c = evalCell(cb, band, a, cls, cls);
+    if (c.le < ABOVE_FROM_LE) continue;
+    if (a >= 0) mask |= 1 << a;
+    if (!r || c.le > r.le || (c.le === r.le && (c.level > r.level || (c.level === r.level && c.subRank > r.subRank)))) r = c;
+  }
+  return r && { r, mask };
+}
+
+/** TourDetail.up / up100 of a sample. A file without them: everything steep close by (nc) counts as above, any direction. */
+function aboveAt(detail: TourDetail, key: 'up' | 'up100', i: number): number {
+  const v = detail[key];
+  if (v && v.length === detail.el.length) return v[i];
+  const nc = Math.max(detail.nc?.[i] ?? 0, detail.sc?.[i] ?? 0);
+  return nc >= ABOVE_FROM_CLASS ? nc + 8 * ALL_ASPECTS : 0;
+}
+
+/**
+ * TourIndexEntry.fu of a track: where it is gentler than 35° itself with steeper ground right above, summed like the
+ * fingerprint into groups [regionIdx, elevBand, aspectIdx, sc, class above, directions above, metres]. Same aggregation
+ * as scripts/above.mjs.
+ */
+export function aboveFromDetail(detail: TourDetail): number[] {
+  const groups = new Map<number, number[]>();
+  for (let i = 0; i < detail.el.length; i++) {
+    const up = aboveAt(detail, 'up', i);
+    const sc = detail.sc[i] ?? 0;
+    if (!up || sc >= ABOVE_FROM_CLASS) continue;
+    const ri = detail.ri[i] ?? -1;
+    const band = Math.floor(detail.el[i] / 100);
+    const asp = detail.asp[i] ?? -1;
+    const key = ((((ri + 1) * 128 + band) * 9 + asp + 1) * 2 + sc) * 2048 + up;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = [ri, band, asp, sc, up & 7, up >> 3, 0]));
+    g[6] += sampleLength(detail.d, i);
+  }
+  const list = Array.from(groups.values()).filter((g) => Math.round(g[6]) >= 1);
+  list.sort((a, b) => a.map((v, k) => v - b[k]).find((v) => v) ?? 0);
+  return list.flatMap((g) => [...g.slice(0, 6), Math.round(g[6])]);
+}
+
 // ─────────────────────────── fingerprint ───────────────────────────
 
 /**
@@ -640,6 +702,7 @@ interface RateContext {
   grade: string; // SAC ski grade ('' if unknown)
   rr?: readonly number[]; // regions crossed: [regionIdx, minBand, maxBand]… (TourIndexEntry.rr)
   fs?: readonly number[]; // avoidable steps (TourIndexEntry.fs)
+  fu?: readonly number[]; // slopes right above the track (TourIndexEntry.fu)
 }
 
 interface Group {
@@ -761,6 +824,7 @@ function groupText(g: Group, tourCls: RiskClass, steps = false): string {
   const zone = g.core
     ? ` in today's core zone (${[problemsText(g.problems), lvl].filter(Boolean).join(', ')})`
     : ` outside the core zone (${lvl})`;
+  if (g.kind === 'above') return `${short}${m} of the route run right below ${slope} ${where}slopes at ${elev}${zone} — they can slide onto you: go one at a time, don't stop there`;
   if (steps && g.cls === 'red')
     return `Short steep step: ${m} of ${slope} ${where}slopes at ${elev}${zone} — the map shows gentler ground beside it: go around, or turn back if you can't`;
   const limit = g.eased ? ' — at the upper limit for a “−” level: judge each slope on site' : '';
@@ -838,6 +902,7 @@ function rateCells(
   let redM = 0;
   let orangeM = 0;
   let besideM = 0; // part of orangeM that rule 5c may forgive
+  let aboveM = 0; // part of orangeM that only rule 5d adds
   let maxClassAll = 0;
   let anyCell = false;
   let wasRed = false;
@@ -855,6 +920,43 @@ function rateCells(
   const usedZones: number[] = [0]; // OR of zone masks per used bulletin
   const created: Group[] = [];
   const cap = gradeSlopeCap(ctx.grade);
+
+  const addToGroup = (
+    gid: number,
+    r: CellResult,
+    c: Pick<Group, 'cls' | 'kind' | 'eased'>,
+    meters: number,
+    aspMask: number,
+    band: number,
+    cls: number,
+  ) => {
+    let g = groupSlots[gid];
+    if (!g) {
+      g = {
+        gid,
+        ...c,
+        core: r.core,
+        level: r.level,
+        sub: r.sub,
+        problems: r.types,
+        meters: 0,
+        aspMask: 0,
+        minBand: band,
+        maxBand: band,
+        minClass: cls,
+        maxClass: cls,
+        grade: ctx.grade,
+      };
+      groupSlots[gid] = g;
+      created.push(g);
+    }
+    g.meters += meters;
+    g.aspMask |= aspMask;
+    if (band < g.minBand) g.minBand = band;
+    if (band > g.maxBand) g.maxBand = band;
+    if (cls < g.minClass) g.minClass = cls;
+    if (cls > g.maxClass) g.maxClass = cls;
+  };
 
   // Regions the route crosses only on gentle terrain have no fingerprint cells, but their danger level still
   // counts for rule 6 (level ≥ 4 → orange, 5 → red) and their wet-snow problems for the "start early" advice.
@@ -929,36 +1031,28 @@ function rateCells(
       }
       else continue;
 
-      const { gid, kind } = rcell;
-      const cls = rcell.slopeClass;
-      let g = groupSlots[gid];
-      if (!g) {
-        g = {
-          gid,
-          cls: rcell.cls,
-          kind,
-          core: r.core,
-          eased: r.eased && rcell.cls === 'orange' && kind === 'slope',
-          level: r.level,
-          sub: r.sub,
-          problems: r.types,
-          meters: 0,
-          aspMask: 0,
-          minBand: band,
-          maxBand: band,
-          minClass: cls,
-          maxClass: cls,
-          grade: ctx.grade,
-        };
-        groupSlots[gid] = g;
-        created.push(g);
-      }
-      g.meters += meters;
-      if (asp >= 0 && asp < 8) g.aspMask |= 1 << asp;
-      if (band < g.minBand) g.minBand = band;
-      if (band > g.maxBand) g.maxBand = band;
-      if (cls < g.minClass) g.minClass = cls;
-      if (cls > g.maxClass) g.maxClass = cls;
+      addToGroup(rcell.gid, r, { cls: rcell.cls, kind: rcell.kind, eased: r.eased && rcell.cls === 'orange' && rcell.kind === 'slope' }, meters, asp >= 0 && asp < 8 ? 1 << asp : 0, band, rcell.slopeClass);
+    }
+
+    // Rule 5d: gentle track right below a steep slope. Metres that are orange anyway because steep ground is close by are
+    // not counted twice: they move from that reason to this one. On steep ground the track's own slope says it already.
+    const fu = ctx.fu ?? [];
+    for (let i = 0; i + 6 < fu.length; i += 7) {
+      const [idx, band, asp, sc, cls, dirs, meters] = fu.slice(i, i + 7);
+      const own = idx >= 0 && idx < table.length ? table[idx] : null;
+      const cb = own ?? base;
+      const above = slopeAbove(cb, band, cls, dirs);
+      if (!above) continue;
+      const track = routeCell(cb, band, asp, sc, cls, cap, !!own);
+      if (track.cls === 'green') {
+        orangeM += meters;
+        aboveM += meters;
+      } else if (track.kind === 'near') {
+        const near = groupSlots[track.gid];
+        if (near) near.meters -= meters;
+      } else continue;
+      usedZones[used.indexOf(cb)] |= above.r.zoneMask;
+      addToGroup(groupId('orange', 'above', above.r), above.r, { cls: 'orange', kind: 'above', eased: false }, meters, above.mask, band, cls);
     }
   } finally {
     for (const g of created) groupSlots[g.gid] = undefined;
@@ -974,8 +1068,8 @@ function rateCells(
   }
   const onlySteps = stepM > 0 && redM - stepM < STEP_SLACK && redM <= STEP_METERS;
 
-  // Rule 6, with rule 5c.
-  const cautionM = besideM <= BESIDE_METERS ? orangeM - besideM : orangeM;
+  // Rule 6, with rules 5c and 5d.
+  const cautionM = orangeM - (besideM <= BESIDE_METERS ? besideM : 0) - (aboveM < ABOVE_METERS ? aboveM : 0);
   let cls: RiskClass;
   if (level >= 5 || (redM >= RED_METERS && !onlySteps)) cls = 'red';
   else if (redM > 0 || wasRed || cautionM >= ORANGE_METERS || level >= 4) cls = 'orange';
@@ -1024,7 +1118,8 @@ function rateCells(
     for (let i = 0, n = 0; i < created.length && n < room; i++) {
       const g = created[i];
       if (g.kind === 'extreme') continue; // covered by the level-5 reason
-      // A favourable tour may still have short sections (< ORANGE_METERS, or rule 5c) over the caution limit: show them as such.
+      if (g.kind === 'near' && g.meters < STEP_SLACK) continue; // all of it is right below the slope: said by 'above'
+      // A favourable tour may still have short sections (< ORANGE_METERS, or rules 5c and 5d) over the caution limit: show them as such.
       reasons.push({ severity: cls === 'green' ? g.cls : capSeverity(g.cls, cls), text: groupText(g, cls, onlySteps) });
       n++;
     }
@@ -1110,7 +1205,7 @@ function startEarlyReason(bulletins: readonly CBulletin[], lo: number, hi: numbe
 // ─────────────────────────── public API ───────────────────────────
 
 /** The fields of a TourIndexEntry the engine needs (the server-side full index carries `f`). */
-export type RatableTour = Pick<TourIndexEntry, 'id' | 'f' | 'rg' | 'lo' | 'hi'> & Partial<Pick<TourIndexEntry, 'd' | 'rr' | 'fs'>>;
+export type RatableTour = Pick<TourIndexEntry, 'id' | 'f' | 'rg' | 'lo' | 'hi'> & Partial<Pick<TourIndexEntry, 'd' | 'rr' | 'fs' | 'fu'>>;
 
 /**
  * Rate one tour of the index from its terrain fingerprint.
@@ -1126,7 +1221,7 @@ export function rateTour(entry: RatableTour, regions: string[], bulletin: Bullet
   return rateCells(
     entry.f,
     regions,
-    { rg: entry.rg ?? '', lo: entry.lo, hi: entry.hi, grade: entry.d ?? '', rr: entry.rr, fs: entry.fs },
+    { rg: entry.rg ?? '', lo: entry.lo, hi: entry.hi, grade: entry.d ?? '', rr: entry.rr, fs: entry.fs, fu: entry.fu },
     bulletin,
   );
 }
@@ -1196,6 +1291,44 @@ export function regionRangesFromDetail(detail: TourDetail): number[] {
 /** Stands in for a summit region index our regions list doesn't have: no bulletin rates it. */
 const UNKNOWN_REGION_ID = '?';
 
+/** What rateTrack and redAbove read a sample with: the fingerprint, summit region and base bulletin of rateCells. */
+function trackContext(detail: TourDetail, regions: string[], bulletin: BulletinSummary | null) {
+  const sIdx = summitRegionIdx(detail);
+  // Past the end of the list (an older index than the track): a region no bulletin is found for → rule 1.
+  const rg = sIdx < 0 ? '' : sIdx < regions.length ? regions[sIdx] : UNKNOWN_REGION_ID;
+  const f = fingerprintFromDetail(detail);
+  const table = bulletin && bulletin.regionToBulletin ? regionTable(bulletin, regions) : null;
+  const base = bulletin && table ? baseBulletin(bulletin, table, f, rg) : null;
+  return { rg, f, table, base };
+}
+
+/**
+ * i → does sample i lie within 100 m below a slope that is red today (TourDetail.up100)? Red as on the track itself, but
+ * without the relief of a "minus" level: nobody should wait there. For turnarounds (trim.ts suggestTurn).
+ */
+export function redAbove(detail: TourDetail, regions: string[], bulletin: BulletinSummary | null): (i: number) => boolean {
+  const { table, base } = trackContext(detail, regions, bulletin);
+  return (i) => {
+    const up = aboveAt(detail, 'up100', i);
+    const ri = detail.ri?.[i] ?? -1;
+    const cb = (ri >= 0 && ri < (table?.length ?? 0) ? table![ri] : null) ?? base;
+    if (!up || !cb) return false;
+    return ASPECTS_IN[(up >> 3) & 255].some((a) => {
+      const r = evalCell(cb, Math.floor(detail.el[i] / 100), a, up & 7, up & 7);
+      return r.cls === 'red' || r.eased;
+    });
+  };
+}
+
+/** i → does today's bulletin have a danger level for the region sample i lies in? */
+export function hasLevel(detail: TourDetail, regions: string[], bulletin: BulletinSummary): (i: number) => boolean {
+  const table = regionTable(bulletin, regions);
+  return (i) => {
+    const ri = detail.ri?.[i] ?? -1;
+    return ri >= 0 && !!table[ri];
+  };
+}
+
 /** Rate a full track: tour verdict (same as rateTour on its fingerprint) + per-sample colours and core flags. */
 export function rateTrack(detail: TourDetail, regions: string[], bulletin: BulletinSummary | null): TrackRisk {
   const n = detail.lat?.length ?? 0;
@@ -1208,20 +1341,15 @@ export function rateTrack(detail: TourDetail, regions: string[], bulletin: Bulle
     if (e < lo) lo = e;
     if (e > hi) hi = e;
   }
-  const sIdx = summitRegionIdx(detail);
-  // Past the end of the list (an older index than the track): a region no bulletin is found for → rule 1.
-  const rg = sIdx < 0 ? '' : sIdx < regions.length ? regions[sIdx] : UNKNOWN_REGION_ID;
-  const f = fingerprintFromDetail(detail);
+  // Same early exits and base-bulletin fallback as rateCells (summit region, else region with most fingerprint
+  // metres). A "No verdict" from rule 1 still has a base bulletin: its track keeps the colours of the rated parts.
+  const { rg, f, table, base } = trackContext(detail, regions, bulletin);
   const grade = detail.difficulty ?? '';
-  const risk = rateCells(f, regions, { rg, lo, hi, grade, rr: regionRangesFromDetail(detail), fs: stepsFromDetail(detail) }, bulletin);
+  const risk = rateCells(f, regions, { rg, lo, hi, grade, rr: regionRangesFromDetail(detail), fs: stepsFromDetail(detail), fu: aboveFromDetail(detail) }, bulletin);
   const cap = gradeSlopeCap(grade);
 
   const samples: RiskClass[] = new Array(n);
   const core: boolean[] = new Array(n);
-  // Same early exits and base-bulletin fallback as rateCells (summit region, else region with most fingerprint
-  // metres). A "No verdict" from rule 1 still has a base bulletin: its track keeps the colours of the rated parts.
-  const table = bulletin && bulletin.regionToBulletin ? regionTable(bulletin, regions) : null;
-  const base = bulletin && table ? baseBulletin(bulletin, table, f, rg) : null;
   if (!table || !base) {
     samples.fill('unknown');
     core.fill(false);
@@ -1241,8 +1369,10 @@ export function rateTrack(detail: TourDetail, regions: string[], bulletin: Bulle
     const scMap = detail.sc?.[i] ?? 0;
     const nc = Math.max(detail.nc?.[i] ?? 0, scMap);
     const rc = routeCell(cb, Math.floor(e / 100), detail.asp?.[i] ?? -1, scMap, nc, cap, !!own);
+    const up = scMap < ABOVE_FROM_CLASS ? aboveAt(detail, 'up', i) : 0;
+    if (rc.cls === 'green' && up && slopeAbove(cb, Math.floor(e / 100), up & 7, up >> 3)) samples[i] = 'orange'; // rule 5d
     // Same rule as rateCells: terrain today's bulletin does not cover is never drawn as favourable.
-    samples[i] = !own && rc.cls === 'green' ? 'unknown' : rc.cls;
+    else samples[i] = !own && rc.cls === 'green' ? 'unknown' : rc.cls;
     core[i] = rc.r.core;
   }
   return { risk, samples, core };

@@ -1,6 +1,6 @@
 /**
  * The built data must agree with itself: the public index is the full index minus the server-only fields (`f`
- * fingerprints, `rr` regions crossed, `fs` avoidable steps), and a tour's verdict from its index entry (/api/ratings,
+ * fingerprints, `rr` regions crossed, `fs` avoidable steps, `fu` slopes right above), and a tour's verdict from its index entry (/api/ratings,
  * list, map) equals the verdict from its full track (detail view).
  *
  * TOURS_OUT=<dir> checks a scratch build (`node scripts/build-tours.mjs --out=<dir>`) before it is copied in.
@@ -19,18 +19,18 @@ const pub = read<TourIndexFile>(OUT ? `${OUT}/tours-index.json` : 'public/data/t
 const detailPath = (id: string) => `${OUT ?? 'public/data'}/tours/${id}.json`;
 
 describe('built tour data', () => {
-  it('public index = full index without the server-only fields (f, rr, fs)', () => {
+  it('public index = full index without the server-only fields (f, rr, fs, fu)', () => {
     expect(pub.generatedAt).toBe(full.generatedAt);
     expect(pub.regions).toEqual(full.regions);
     expect(pub.tours.map((t) => t.id)).toEqual(full.tours.map((t) => t.id));
-    expect(pub.tours.some((t) => 'f' in t || 'rr' in t || 'fs' in t)).toBe(false);
+    expect(pub.tours.some((t) => 'f' in t || 'rr' in t || 'fs' in t || 'fu' in t)).toBe(false);
     expect(full.tours.every((t) => Array.isArray(t.f) && t.f.length % 6 === 0)).toBe(true);
     // rr is empty only for tours entirely outside the SLF regions (no summit region either → no verdict).
     const badRr = full.tours.filter((t) => !Array.isArray(t.rr) || t.rr.length % 3 !== 0 || (t.rr.length === 0 && !!t.rg));
     expect(badRr.map((t) => t.id)).toEqual([]);
     const diff: string[] = [];
     full.tours.forEach((t, i) => {
-      const { f: _f, rr: _rr, fs: _fs, ...rest } = t;
+      const { f: _f, rr: _rr, fs: _fs, fu: _fu, ...rest } = t;
       if (JSON.stringify(rest) !== JSON.stringify(pub.tours[i])) diff.push(t.id);
     });
     expect(diff.slice(0, 10)).toEqual([]);

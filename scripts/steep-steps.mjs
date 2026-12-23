@@ -29,7 +29,7 @@ const STEP_END_M = 20; // the way around starts and ends within this distance of
 export const STEP_REACH_M = STEP_ASIDE_M + 7 * (STEP_CLEAR_PX + 1);
 
 /** Length of track that sample i stands for (same weighting as the fingerprint). */
-function sampleLen(d, i) {
+export function sampleLen(d, i) {
   const a = i > 0 ? Math.max(0, d[i] - d[i - 1]) : 0;
   const b = i < d.length - 1 ? Math.max(0, d[i + 1] - d[i]) : 0;
   return (a + b) / 2;

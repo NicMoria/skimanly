@@ -203,10 +203,10 @@ export class HeightModel {
     return this.download(tracks.flatMap((t) => t.lat.map((la, i) => wgs84ToLv95(la, t.lon[i]))), options);
   }
 
-  /** Fetches the tiles around LV95 points (everything trackHeights reads) into the cache and memory. */
-  async download(points, { concurrency = 12, onProgress = () => {} } = {}) {
+  /** Fetches the tiles up to `reach` metres around LV95 points (default: everything trackHeights reads) into the cache and memory. */
+  async download(points, { concurrency = 12, reach = FACE_REACH_M, onProgress = () => {} } = {}) {
     await this.open();
-    const m = FACE_REACH_M + 3 * PX;
+    const m = reach + 3 * PX;
     const keys = new Set();
     for (const p of points) {
       const [x, y] = this.local(p);
