@@ -86,7 +86,7 @@ describe('cut geometry', () => {
 });
 
 describe('rating your version of a tour (real tracks, bundled bulletins)', () => {
-  const ids = full.tours.filter((_, i) => i % 9 === 0).map((t) => t.id);
+  const ids = full.tours.filter((_, i) => i % 6 === 0).map((t) => t.id);
 
   for (const fx of ['slf-2026-12-09-en.json', 'slf-2025-04-10-en.json']) {
     const b = compactBulletin(loadFixture(fx), 'en', '2026-12-09T12:00:00Z');

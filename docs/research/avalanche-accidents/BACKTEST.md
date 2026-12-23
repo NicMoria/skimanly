@@ -1,6 +1,6 @@
 # Backtest: the app's rules against 3,451 recorded accidents
 
-22 December 2026. Data: `data/accidents-enriched.csv`. Scripts: `backtest.py`, `replay-verdicts.mjs`. Sources: [SOURCES.md](SOURCES.md).
+22 December 2026, sections 2, 6 and 7 updated on 23 December with corrected tour heights and aspects. Data: `data/accidents-enriched.csv`. Scripts: `backtest.py`, `replay-verdicts.mjs`. Sources: [SOURCES.md](SOURCES.md).
 
 ## Result in short
 
@@ -67,19 +67,21 @@ eased 65 tours on such a level 2 day, and its odds looked better (1.05). A revie
 ## 2. Replay with the real engine
 
 The app's own engine rated the tours within 100 m of each touring accident for that day, with the rules before 22 December
-and with the rules now. For the 510 accidents since December 2004 the bulletin is rebuilt from the table; for 77 of the
-accidents since November 2023 the original bulletin was used as well.
+and with the rules now (all of section 6 included). For the 510 accidents since December 2004 the bulletin is rebuilt from
+the table; for 77 of the accidents since November 2023 the original bulletin was used as well.
 
 | Tours | Favourable | Be careful | Not today |
 |---|---|---|---|
-| At the 510 accidents, before and now | 9 % | 45 % | 46 % |
-| Others within 10 km, before and now | 16 % | 44 % | 39 % |
-| At the 77 accidents with the original bulletin, before and now | 4 % | 44 % | 52 % |
-| Others within 10 km, before and now | 9 % | 44 % | 46 % |
+| At the 510 accidents, before / now | 9 / 9 % | 45 / 44 % | 46 / 46 % |
+| Others within 10 km, before / now | 16 / 17 % | 44 / 43 % | 39 / 39 % |
+| At the 77 accidents with the original bulletin, before / now | 4 / 7 % | 44 / 48 % | 52 / 44 % |
+| Others within 10 km, before / now | 9 / 14 % | 45 / 48 % | 45 / 38 % |
 
-- **No accident tour got a milder verdict from the new rules,** in either run. (Section 6 came later and is not included here.)
-- **The verdict carries information.** At level 2, 18 % of the accident tours were green, against 30 % of their
-  neighbours, and 26 % red against 18 %. At level 3 it separates less: 63 % red against 57 %.
+- **What the new rules eased at accidents:** 5 tours from orange to green in this run (steep ground beside the route). With
+  the original bulletins of the 77 accidents: 8 from red to orange, 7 from orange to green. The tours nearby were eased about
+  as much. Section 6 weighs the two against each other.
+- **The verdict carries information.** At level 2, 20 % of the accident tours were green, against 32 % of their
+  neighbours, and 26 % red against 19 %. At level 3 it separates less: 63 % red against 57 %.
 - **Green is not safe.** About one accident tour in eleven was green that day.
 
 ## 3. Small slope or small exposure?
@@ -129,25 +131,41 @@ worse (odds at most about 1), in the winters before and after 2014, and SLF's me
 
 | Rule loosened | Freed tours against the milder class | Before / from 2014 | Result |
 |---|---|---|---|
-| **A problem below the region's level no longer makes a core zone of that level** (343 accidents) | red → orange **0.93 (0.60–1.46)**, orange → green **0.57 (0.23–1.40)** | 1.00 / 0.89, 0.86 / 0.32 | **In.** SLF's own wording |
-| Steep ground beside the route, up to 100 m, at effective level 1 | 0.52 (0.13–1.98) | 0.74 / 0.38 | **In, by the owner's decision,** although SLF says to look at the "vicinity of tracks" at levels 1–2. Built stricter than tested: not near old, wet or gliding snow |
-| Orange from 45 m instead of 30 m | 1.05 (0.53–2.08) | 1.65 / 0.49 | No: fails on the older winters |
-| Orange from 100 m | 1.84 (1.26–2.69) | 1.84 / 1.84 | No |
-| Red from 100 m instead of 45 m | 1.46 (1.14–1.87) | 1.16 / 1.63 | No |
-| 35–40° green at level 2 | 2.46 (1.74–3.46) | 2.40 / 2.50 | No |
-| Level 3 outside the core zone: red from 45° | 1.20 (0.64–2.26) | 1.30 / 1.16 | No |
-| Level 3: steep slopes close by no longer count | 2.44 (1.37–4.34) | 2.96 / 2.24 | No |
-| "+" levels counted like "=" | 0.48 (0.07–3.34) | – / 0.54 | No: 3 accidents, sub-levels only since 2022/23 |
+| **A problem below the region's level no longer makes a core zone of that level** (343 accidents) | red → orange **0.90 (0.55–1.46)**, orange → green **0.65 (0.26–1.64)** | 1.04 / 0.79, 0.71 / 0.63 | **In.** SLF's own wording |
+| Steep ground beside the route, up to 100 m, at effective level 1 | 0.55 (0.14–2.12) | 0.06 / 0.72 | **In, by the owner's decision,** although SLF says to look at the "vicinity of tracks" at levels 1–2. Built stricter than tested: not near old, wet or gliding snow |
+| Orange from 45 m instead of 30 m | 1.68 (0.92–3.07) | 2.66 / 0.73 | No: fails on the older winters |
+| Orange from 100 m | 2.24 (1.54–3.27) | 2.52 / 2.04 | No |
+| Red from 100 m instead of 45 m | 1.59 (1.26–2.01) | 1.20 / 1.81 | No |
+| 35–40° green at level 2 | 2.63 (1.88–3.66) | 2.75 / 2.54 | No |
+| Level 3 outside the core zone: red from 45° | 1.16 (0.60–2.23) | 1.33 / 1.07 | No |
+| Level 3: steep slopes close by no longer count | 2.59 (1.46–4.59) | 3.11 / 2.36 | No |
+| "+" levels counted like "=" | 0.65 (0.10–4.35) | – / 0.69 | No: 3 accidents, sub-levels only since 2022/23 |
+
+The first two rows are tested against the rules before them, the others against the rules now. All with the corrected heights
+(section 7). With the old ones no row had another result.
 
 How the first row was tested: bulletins before November 2023 name wet and gliding snow without a level. They were given one
 level less than the region. Since then SLF states it, and on level 3 days with dry snow it was lower in 351 of 387 cases (at
-level 2 in only 140 of 645, so the level 3 result counts most: red → orange 0.75, 0.39–1.46). With the stated levels alone
+level 2 in only 140 of 645, so the level 3 result counts most: red → orange 0.68, 0.36–1.29). With the stated levels alone
 (112 accidents since November 2023) the freed red tours had 1.81 (0.80–4.10), from 10 accidents: too few to settle anything,
 and worth another look after this winter.
 
 The same reading makes the app stricter where SLF gives a zone with "no distinct avalanche problem": it used to be ignored.
 
 These tests were one-off scripts and are not in the repo.
+
+## 7. Corrected heights and aspects
+
+Until 23 December the tours' heights and aspects came from a coarse worldwide terrain model. It put the last metres of a route
+a median 46 m too low, often on the wrong side of the crest. They now come from swisstopo's 10 m model. What changed:
+
+- 50 bulletin days, 158,950 ratings: 4,893 other verdicts: 3,093 stricter, 1,717 milder, 83 to or from "no verdict". Red 57,235 →
+  57,857, orange 68,228 → 68,446, green 31,052 → 30,241.
+- The verdicts separate accident tours from their neighbours as well as before (within 200 m, against green): orange 2.17 →
+  2.21, red 2.82 → 2.85.
+- No rule can be loosened because of it. "Red from 100 m instead of 45 m" looks worse than before (1.43 → 1.59; at level 3
+  1.82, 1.34–2.48).
+- Sections 1, 3, 4 and 5 don't use the tours' heights or aspects.
 
 ## Still open
 

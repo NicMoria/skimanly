@@ -24,7 +24,9 @@
  *
  * Sources (all open data, keyless):
  *   - swisstopo ski touring routes  ch.swisstopo-karto.skitouren (GeoPackage, LV95)
- *   - elevation + aspect            AWS Terrain Tiles (Terrarium, z12 ≈ 26 m/px)
+ *   - heights + aspects             swisstopo swissALTIRegio (10 m; scripts/heights.mjs)
+ *   - coarse heights                AWS Terrain Tiles (Terrarium, z12 ≈ 26 m/px): only decide which lines are tours, their
+ *                                   direction and summit sample, and the snow stations
  *   - slope classes ≥30°            swisstopo ch.swisstopo.hangneigung-ueber_30 (WMTS z14 ≈ 6.6 m/px)
  *   - avalanche micro-regions       regions.avalanches.org (EAWS) + SLF bulletin for names
  *   - wildlife rest zones           GeoAdmin identify ch.bafu.wrz-wildruhezonen_portal
@@ -56,6 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
+import { HEIGHTS_SOURCE, openHeights } from './heights.mjs';
 import { buildLines, decodePolyline, sectionSearchFile, sectionSummitsFile } from './lines.mjs';
 import { STEP_MIN_CLASS, STEP_REACH_M, steepSteps, stepGroups, stepProblems, summitSamples } from './steep-steps.mjs';
 import { MAX_JOINS, describeSections, sectionTextProblems } from './section-text.mjs';
@@ -151,9 +154,6 @@ const STEP_M = 30; // track resampling
 // Calibrated against the SAC grades (see ARCHITECTURE.md); override with --sc-radius=<m>.
 const SC_RADIUS_M = ARGS['sc-radius'] !== undefined ? Number(ARGS['sc-radius']) : 8;
 const NC_RADIUS_M = 75; // slope class NEAR the track
-const FLAT_DEG = 5; // gradient below this → aspect -1
-const STEEP_ASP_PX = 2; // steep samples on flat DEM: search the steepest gradient within this many DEM px (≈52 m)
-const STEEP_ASP_MIN_DEG = 10; // … and trust its direction only from this gradient up
 const TILE_CONCURRENCY = 8;
 const API_CONCURRENCY = 4;
 const MAX_CHAIN_GAP_M = 500; // multi-part routes: parts farther away than this are dropped
@@ -172,9 +172,6 @@ const STATION_MAX_KM = 30;
 // A grey-scale opening of the class raster with a 5×5 px (≈33 m × 33 m at z14) square removes narrower features
 // (stream banks, road cuts, single-pixel artefacts) before sc/nc are taken. --open=0 disables it.
 const OPEN_RADIUS_PX = ARGS.open !== undefined ? Number(ARGS.open) : 2;
-// Aspect from a 26 m DEM flickers along the track; a mode filter over ±ASPECT_SMOOTH samples (≈±30 m each)
-// keeps the slope-scale aspect. --asp-smooth=0 disables it.
-const ASPECT_SMOOTH = ARGS['asp-smooth'] !== undefined ? Number(ARGS['asp-smooth']) : 1;
 
 // SLF slope class palette (ch.swisstopo.hangneigung-ueber_30)
 const SLOPE_PALETTE = [
@@ -910,6 +907,7 @@ class OpenedSlope {
   }
 }
 const slopeOpened = new OpenedSlope(slope, OPEN_RADIUS_PX, 1500);
+const heights = openHeights(path.join(CACHE, 'heights'), UA);
 
 /** Opened slope class at a global z14 pixel; 0 where the tile is not downloaded. */
 function slopeClassAt(x, y) {
@@ -975,10 +973,10 @@ function demBilinear(px, py) {
   );
 }
 
-// DEM pixels a sample reads: Sobel (±1 px) around points up to ±STEEP_ASP_PX px away, bilinear (+1 px).
+// DEM pixels a sample reads: Sobel (±1 px), bilinear (+1 px).
 function demTileKeys(lat, lon, set) {
   const [px, py] = lonLatToPixel(lon, lat, DEM_Z);
-  const r = STEEP_ASP_PX + 2;
+  const r = 2;
   for (const dx of [-r, r]) for (const dy of [-r, r]) set.add(`${Math.floor((px + dx) / 256)}/${Math.floor((py + dy) / 256)}`);
 }
 function slopeTileKeys(lat, lon, set) {
@@ -1006,100 +1004,37 @@ function demSobel(px, py, cell) {
   return { slope: Math.atan(Math.hypot(dzE, dzN)) / RAD, brg };
 }
 
-const aspIdx = (brg) => Math.round(brg / 45) % 8;
-
-/** Elevation, raw aspect (flat → -1) and DEM slope for each sample. Aspects are finished in terrainAspect(). */
+/**
+ * Elevation and slope of each sample from the coarse DEM: enough to decide which lines are tours, which way they run and
+ * where their summit is. What the app shows and rates comes later, from swissALTIRegio (finalHeights).
+ */
 function terrainDem(t) {
   const n = t.lat.length;
   t.el = new Array(n);
-  t.aspRaw = new Array(n);
   t.demSlope = new Array(n);
-  t.asp = null;
   for (let i = 0; i < n; i++) {
     const [px, py] = lonLatToPixel(t.lon[i], t.lat[i], DEM_Z);
-    const g = demSobel(px, py, groundRes(t.lat[i], DEM_Z));
     t.el[i] = demBilinear(px, py);
-    t.demSlope[i] = g.slope;
-    t.aspRaw[i] = g.slope < FLAT_DEG ? -1 : aspIdx(g.brg);
+    t.demSlope[i] = demSobel(px, py, groundRes(t.lat[i], DEM_Z)).slope;
   }
 }
 
 /**
- * Aspect of the steep terrain next to a sample whose own 26 m DEM gradient is flat (sc ≥ 1, but the coarse DEM
- * smooths the step away, or the track runs on a shelf / ridge beside the slope). Looks for the steepest DEM gradient
- * (≥ STEEP_ASP_MIN_DEG) within ±1 px (≈26 m), then ±STEEP_ASP_PX px, and returns its aspect — or -1 when there is
- * none, or when ground facing ≥ 90° away is about as steep (ridge, gully): the engine then treats it as any aspect.
- * sobelAt(dx, dy) → { slope, brg } at an offset in DEM pixels.
+ * The heights and aspects that are written, shown and rated: swissALTIRegio (heights.mjs) at the samples as they are
+ * written (5 decimals), once the slope classes are known. Also lo / hi. build-heights.mjs does the same to the files.
  */
-function steepAspectFromDem(sobelAt) {
-  for (let r = 1; r <= STEEP_ASP_PX; r++) {
-    const pts = [];
-    for (let dy = -r; dy <= r; dy += 0.5) for (let dx = -r; dx <= r; dx += 0.5) if (dx * dx + dy * dy <= r * r) pts.push(sobelAt(dx, dy));
-    let best = pts[0];
-    for (const p of pts) if (p.slope > best.slope) best = p;
-    if (best.slope < STEEP_ASP_MIN_DEG) continue;
-    const opposed = pts.some((p) => {
-      const diff = Math.abs(((p.brg - best.brg + 540) % 360) - 180);
-      return p.slope >= 0.7 * best.slope && diff >= 90;
-    });
-    return opposed ? -1 : aspIdx(best.brg);
-  }
-  return -1;
-}
-
-/**
- * Checks the aspect a that steepAspectFromDem found for a steep sample against the track's own DEM aspects just
- * before (b) and after (c) it (-1 = none): a is kept only within 45° of both. Otherwise the track turns around the
- * sample (crest, gully, spur) or runs on another face, so the steep ground beside it may face either way: -1 (any aspect).
- */
-function checkSteepAspect(a, b, c) {
-  const sep = (x, y) => Math.min((x - y + 8) % 8, (y - x + 8) % 8);
-  return a >= 0 && [b, c].every((x) => x < 0 || sep(a, x) <= 1) ? a : -1;
-}
-
-/**
- * Final aspects, once slope classes are known: steep samples (sc ≥ 1) that the DEM calls flat get the aspect of the
- * steep ground beside them (steepAspectFromDem, checkSteepAspect), then the mode filter smooths flicker without ever
- * turning a steep sample's aspect into -1 or a steep -1 (ambiguous: any aspect) into a neighbour's aspect.
- * tally(key) counts the steep-aspect decisions (the tours' report counts; sections keep their own).
- */
-function terrainAspect(t, tally = count) {
-  const n = t.lat.length;
-  const raw = t.aspRaw.slice();
-  const steep = t.sc.map((c) => c >= 1);
-  // nearest DEM aspect along the track within 3 samples (≈ 90 m) on one side, else -1
-  const along = (i, step) => {
-    for (let j = i + step; j >= 0 && j < n && Math.abs(j - i) <= 3; j += step) if (t.aspRaw[j] >= 0) return t.aspRaw[j];
-    return -1;
-  };
-  for (let i = 0; i < n; i++) {
-    if (!steep[i] || raw[i] >= 0) continue;
-    const [px, py] = lonLatToPixel(t.lon[i], t.lat[i], DEM_Z);
-    const cell = groundRes(t.lat[i], DEM_Z);
-    raw[i] = checkSteepAspect(steepAspectFromDem((dx, dy) => demSobel(px + dx, py + dy, cell)), along(i, -1), along(i, 1));
-    tally(raw[i] >= 0 ? 'steepAspectFromNeighbourhood' : 'steepAspectAmbiguous');
-  }
-  t.aspRaw = raw;
-  t.asp = smoothAspect(raw, ASPECT_SMOOTH, steep);
-}
-
-/**
- * Mode filter on the aspect index along the track (centre sample wins ties). Samples marked in `keep` (steep) only
- * switch between real aspects: -1 never replaces their aspect, and their -1 is never replaced.
- */
-function smoothAspect(asp, h, keep = null) {
-  if (!h) return asp;
-  const out = asp.slice();
-  for (let i = 0; i < asp.length; i++) {
-    const votes = new Map();
-    for (let j = Math.max(0, i - h); j <= Math.min(asp.length - 1, i + h); j++) votes.set(asp[j], (votes.get(asp[j]) || 0) + (j === i ? 1.5 : 1));
-    let best = asp[i];
-    let bv = -1;
-    for (const [a, v] of votes) if (v > bv) [best, bv] = [a, v];
-    if (keep?.[i] && (asp[i] === -1 || best === -1)) best = asp[i];
-    out[i] = best;
-  }
-  return out;
+async function finalHeights(list) {
+  const rounded = list.map((t) => ({ lat: t.lat.map(r5), lon: t.lon.map(r5), sc: t.sc }));
+  await heights.load(rounded, { onProgress: (n, of) => n % 500 === 0 && log(`  height tiles ${n}/${of}`) });
+  list.forEach((t, i) => {
+    try {
+      Object.assign(t, heights.track(rounded[i]));
+    } catch (e) {
+      throw new Error(`${t.id}: ${e.message}`);
+    }
+    t.lo = Math.min(...t.el);
+    t.hi = Math.max(...t.el);
+  });
 }
 
 /** sc = max (opened) slope class within SC_RADIUS_M, nc = max within NC_RADIUS_M. */
@@ -1520,7 +1455,8 @@ function startLabel(places, reversed) {
 
 // ─────────────────────────── main build ───────────────────────────
 
-async function loadSources() {
+/** swisstopo's ski routes: { rows, dataDate } (see readRoutes). */
+async function routeRows() {
   const src = path.join(CACHE, 'src');
   const zip = path.join(src, 'skitouren_2056.gpkg.zip');
   log('sources: ski route GeoPackage');
@@ -1530,6 +1466,11 @@ async function loadSources() {
     log('  unzipping…');
     execFileSync('unzip', ['-o', '-q', zip, 'ski_routes_2056.gpkg', '-d', path.join(src, 'unz')]);
   }
+  return readRoutes(gpkg);
+}
+
+async function loadSources() {
+  const src = path.join(CACHE, 'src');
   log('sources: micro-regions, region names, bulletin, IMIS stations');
   const regionsGeo = JSON.parse(await cachedGet(URLS.regions, path.join(src, 'CH_micro-regions.geojson.json')));
   const eawsNames = JSON.parse(await cachedGet(URLS.regionNamesEn, path.join(src, 'micro-regions_names_en.json')));
@@ -1543,7 +1484,7 @@ async function loadSources() {
   const measurements = JSON.parse(
     await cachedGet(URLS.measurements, path.join(src, 'imis_measurements.json'), { maxAgeH: 24 * 7, timeoutMs: 120_000 }),
   );
-  return { gpkg, regionsGeo, eawsNames, bulletin, stations, measurements };
+  return { regionsGeo, eawsNames, bulletin, stations, measurements };
 }
 
 async function readRoutes(gpkgFile) {
@@ -1673,7 +1614,7 @@ function spatialSort(tours) {
 
 /** Reverses every per-sample array, and a section's fids (chain order), so they follow the track direction. */
 function reverseTour(t) {
-  for (const k of ['lat', 'lon', 'lv95', 'el', 'asp', 'aspRaw', 'demSlope', 'ri', 'fids']) if (t[k]) t[k].reverse();
+  for (const k of ['lat', 'lon', 'lv95', 'el', 'demSlope', 'ri', 'fids']) if (t[k]) t[k].reverse();
 }
 
 function demGain(el) {
@@ -1809,6 +1750,16 @@ function summitElevation(target, targetOk, elSummit) {
 }
 
 /**
+ * Summit height and climb (m) shown for a track: SAC's figures (row: its GeoPackage row, {} for a section), or the track's
+ * own heights el up to the summit sample si where SAC gives none. replaced: see summitElevation.
+ */
+function summitAndGain(row, el, si) {
+  const [target, asc, desc] = [row.target_altitude, row.ascent_altitude, row.descent_altitude].map((v) => Number(v) || 0);
+  const gain = asc > 0 ? Math.round(asc) : Math.round(demGain(el.slice(0, si + 1)) / 10) * 10;
+  return { ...summitElevation(target, targetPlausible(el, target, asc, desc), el[si]), gain };
+}
+
+/**
  * TourIndexEntry.rr: every SLF region the track crosses as flat groups [regionIdx, minBand, maxBand] (100 m bands of
  * the samples inside that region), sorted by regionIdx. Same as risk.ts regionRangesFromDetail() on the detail file.
  */
@@ -1845,16 +1796,16 @@ function pickStations(t, hsStations) {
     .map((x) => x.code);
 }
 
-function fingerprint(t, regionIdxMap) {
-  const n = t.lat.length;
+/** TourIndexEntry.f from a track as written to its detail file ({ d, el, asp, sc, nc, ri }). */
+function fingerprint(t) {
+  const n = t.el.length;
   const groups = new Map();
   for (let i = 0; i < n; i++) {
     if (t.nc[i] < 1) continue;
     const prev = i > 0 ? t.d[i] - t.d[i - 1] : 0;
     const next = i < n - 1 ? t.d[i + 1] - t.d[i] : 0;
     const w = (prev + next) / 2;
-    const ri = t.ri[i] >= 0 ? regionIdxMap.get(t.ri[i]) : -1;
-    const key = [ri, Math.floor(t.el[i] / 100), t.asp[i], t.sc[i], t.nc[i]];
+    const key = [t.ri[i], Math.floor(t.el[i] / 100), t.asp[i], t.sc[i], t.nc[i]];
     const k = key.join(',');
     const g = groups.get(k);
     if (g) g.m += w;
@@ -1892,7 +1843,6 @@ function orientAndLocate(t, regions, tally = () => {}) {
   // a summit on an out-and-back spur is passed twice: the ascent reaches it the first time
   t.si = t.lv95.findIndex((p) => p[0] === t.lv95[o.si][0] && p[1] === t.lv95[o.si][1]);
   t.reversed = o.reverse;
-  t.targetOk = o.targetOk;
   if (t.si !== n - 1) tally('summitInsideTrack');
   if (t.el[0] > t.el[t.si]) tally('startAboveSummit');
   t.d = t.lv95.map((p, i) => (i ? Math.hypot(p[0] - t.lv95[i - 1][0], p[1] - t.lv95[i - 1][1]) : 0));
@@ -2052,7 +2002,6 @@ async function buildSections({ unnamedRaw, tours, regions, hsStations }) {
   list = list.filter((s) => {
     try {
       terrainSlope(s);
-      terrainAspect(s, tally);
       return true;
     } catch (e) {
       fail('section slope', `${s.id}: ${e.message}`);
@@ -2126,7 +2075,7 @@ async function build() {
   log(`stations: ${src.stations.length} IMIS, ${hsStations.length} with snow depth (HS)`);
 
   // ── geometry
-  const { rows, dataDate } = await readRoutes(src.gpkg);
+  const { rows, dataDate } = await routeRows();
   log(`routes: ${rows.length} features in GeoPackage (data ${dataDate})`);
   // A partial run (--only / --limit) still takes every stage that decides WHICH tours exist (DEM, summit spurs, start
   // places, orientation, the unnamed-tour filters and names) on all routes: which unnamed lines are tours, what
@@ -2257,18 +2206,17 @@ async function build() {
   const slopeKeys = new Set();
   for (const t of tours) for (let i = 0; i < t.lat.length; i++) slopeTileKeys(t.lat[i], t.lon[i], slopeKeys);
   await slopeOpened.download(slopeKeys, 'slope tiles z14');
-  log('terrain: slope classes, aspect…');
+  log('terrain: slope classes…');
   for (const t of tours) {
     try {
       terrainSlope(t);
-      terrainAspect(t);
     } catch (e) {
       fail('slope', `${t.id}: ${e.message}`);
       t.bad = true;
     }
   }
   if (tours.some((t) => t.bad)) throw new Error('slope stage failed for some tours (see failures) — re-run');
-  log(`  decoded tiles: DEM ${dem.decoded}, slope ${slope.decoded} (opening radius ${OPEN_RADIUS_PX} px, aspect smoothing ±${ASPECT_SMOOTH})`);
+  log(`  decoded tiles: DEM ${dem.decoded}, slope ${slope.decoded} (opening radius ${OPEN_RADIUS_PX} px)`);
 
   // ── wildlife rest zones
   let wzFail = 0;
@@ -2305,6 +2253,10 @@ async function build() {
     stats.sections = rest;
   }
 
+  // ── heights and aspects
+  log('terrain: heights and aspects (swissALTIRegio)…');
+  await finalHeights([...tours, ...sections]);
+
   // ── assemble
   tours.sort((a, b) => a.fid - b.fid);
   // one regions list for the tours AND the sections: every ri / regionIdx in every file indexes it. Indexes never
@@ -2330,16 +2282,13 @@ async function build() {
     const target = Number(row.target_altitude) || 0;
     const name = t.named ? cleanTargetName(row.target_name) : t.gname;
     const route = t.named ? String(row.name_de || row.name || row.name_en || '').trim() : t.gstart ? `Von ${t.gstart}` : '';
-    const se = summitElevation(target, t.targetOk, t.el[t.si]);
-    if (se.replaced) stats.summitElReplaced.push(`${t.id} ${Math.round(target)}→${se.el} m`);
-    const summitEl = se.el;
-    const gain = Number(row.ascent_altitude) > 0 ? Math.round(Number(row.ascent_altitude)) : Math.round(demGain(t.el.slice(0, t.si + 1)) / 10) * 10;
-    const elInt = t.el.map((x) => Math.round(x));
+    const elInt = t.el;
+    const { el: summitEl, gain, replaced } = summitAndGain(row, elInt, t.si);
+    if (replaced) stats.summitElReplaced.push(`${t.id} ${Math.round(target)}→${summitEl} m`);
     const sc = t.sc;
     const nc = t.nc;
     const riFinal = t.ri.map((r) => (r >= 0 ? regionIdxMap.get(r) : -1));
     t.d = t.d.map((x) => Math.round(x));
-    t.el = elInt;
     const km = Math.round(t.d[t.si] / 100) / 10; // ascent distance: start → summit
     const entry = {
       id: t.id,
@@ -2359,7 +2308,7 @@ async function build() {
       rg: t.rgi >= 0 ? regions[t.rgi].id : '',
       mx: Math.max(...sc),
       wz: t.wz.length ? 1 : 0,
-      f: fingerprint(t, regionIdxMap),
+      f: fingerprint({ ...t, ri: riFinal }),
       rr: regionRanges(riFinal, elInt),
     };
     const st = trackSteps({ sc, d: t.d, lat: t.lat.map(r5), lon: t.lon.map(r5), summit: entry }); // as in the detail file
@@ -2398,12 +2347,10 @@ async function build() {
   const sectionIndex = [];
   const sectionDetails = [];
   for (const s of sections) {
-    const se = summitElevation(0, false, s.el[s.si]);
-    const gain = Math.round(demGain(s.el.slice(0, s.si + 1)) / 10) * 10;
-    const elInt = s.el.map((x) => Math.round(x));
+    const elInt = s.el;
+    const { el: topEl, gain } = summitAndGain({}, elInt, s.si);
     const riFinal = s.ri.map((r) => (r >= 0 ? regionIdxMap.get(r) : -1));
     s.d = s.d.map((x) => Math.round(x));
-    s.el = elInt;
     const km = Math.round(s.d[s.si] / 100) / 10;
     const entry = {
       id: s.id,
@@ -2414,7 +2361,7 @@ async function build() {
       lon: r5(s.lon[s.si]),
       slat: r5(s.lat[0]),
       slon: r5(s.lon[0]),
-      el: se.el,
+      el: topEl,
       g: gain,
       km,
       t: '',
@@ -2437,7 +2384,7 @@ async function build() {
       gain,
       sacUrl: '',
       start: { lat: entry.slat, lon: entry.slon, label: 'Low end', el: elInt[0] },
-      summit: { lat: entry.lat, lon: entry.lon, label: 'Top', el: se.el },
+      summit: { lat: entry.lat, lon: entry.lon, label: 'Top', el: topEl },
       lat: s.lat.map(r5),
       lon: s.lon.map(r5),
       el: elInt,
@@ -2470,7 +2417,7 @@ async function build() {
     version: 2,
     generatedAt: new Date().toISOString(),
     source:
-      `swisstopo ch.swisstopo-karto.skitouren (${dataDate}); terrain: Mapzen/AWS Terrain Tiles; ` +
+      `swisstopo ch.swisstopo-karto.skitouren (${dataDate}); heights and aspects: ${HEIGHTS_SOURCE}; ` +
       'slope classes: swisstopo ch.swisstopo.hangneigung-ueber_30; regions: EAWS/SLF; wildlife rest zones: BAFU; snow stations: SLF IMIS',
     regions: regionList,
     regionNames: Object.fromEntries(Object.entries(regionNames).sort(([a], [b]) => a.localeCompare(b))),
@@ -2975,13 +2922,14 @@ export {
   placeQueries,
   startLabel,
   nearEnd,
-  smoothAspect,
-  steepAspectFromDem,
-  checkSteepAspect,
   targetPlausible,
   orientTrack,
   summitElevation,
   regionRanges,
+  fingerprint,
+  summitAndGain,
+  routeRows,
+  heights,
   sectionSearchProblems,
   LIMITED_OUT_ERROR,
 };

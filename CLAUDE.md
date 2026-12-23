@@ -18,6 +18,7 @@ npm run typecheck   # tsc --noEmit
 npm run build       # next build
 npm run build:tours # offline tour pipeline (scripts/build-tours.mjs) — rewrites the committed data
 npm run build:steps # offline: recompute the avoidable steep steps only (`st` in the tracks, `fs` in the full index); --check writes nothing
+npm run build:heights # offline: recompute heights and aspects from swissALTIRegio and all that follows from them; --check writes nothing
 npm run build:snowgrid # offline snow-map grid (scripts/build-snow-grid.mjs) → src/data/snowgrid/; rerun if regions or a MeteoSwiss grid change
 ```
 

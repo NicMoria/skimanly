@@ -19,7 +19,7 @@ const EAWS = ['#ccff66', '#ffff00', '#ff9900', '#ff0000', '#9102ff'];
 const SOURCES: { name: string; what: string; href: string; licence?: string }[] = [
   {
     name: 'swisstopo',
-    what: 'National maps, slope classes (swissALTI3D), ski touring routes, lifts and huts open in winter',
+    what: 'National maps, slope classes (swissALTI3D), heights and aspects (swissALTIRegio), ski touring routes, lifts and huts open in winter',
     href: 'https://www.swisstopo.admin.ch',
     licence: '© swisstopo',
   },

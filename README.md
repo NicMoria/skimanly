@@ -68,6 +68,6 @@ Deployed on Vercel from this repository (framework preset: Next.js, no build set
 
 ## Data and licences
 
-swisstopo (maps, ski routes, slope classes — © swisstopo), WSL Institute for Snow and Avalanche Research SLF
+swisstopo (maps, ski routes, slope classes, heights — © swisstopo), WSL Institute for Snow and Avalanche Research SLF
 (bulletin and IMIS stations), Open-Meteo (CC BY 4.0), EAWS micro-regions (CC BY 4.0), FOEN wildlife rest zones via
 geo.admin.ch, Mapzen terrain tiles (AWS Open Data).

@@ -8,20 +8,18 @@ import {
   OpenedSlope,
   chainNetwork,
   chainParts,
-  checkSteepAspect,
   nearEnd,
   orientTrack,
   placeQueries,
   regionOrder,
   prefixBreak,
   regionRanges,
+  summitAndGain,
   sectionName,
   sectionSearchProblems,
-  smoothAspect,
   startLabel,
   startLabelFrom,
   startPlacesFrom,
-  steepAspectFromDem,
   summitElevation,
   targetPlausible,
   withSpur,
@@ -377,39 +375,6 @@ describe('region ranges (rr)', () => {
   });
 });
 
-describe('aspect of steep samples', () => {
-  const field = (fn) => (dx, dy) => fn(dx, dy);
-
-  it('takes the aspect of the steep ground beside a sample the coarse DEM calls flat', () => {
-    // flat at the sample, a 30° east face half a pixel away
-    expect(steepAspectFromDem(field((dx) => (dx >= 0.5 ? { slope: 30, brg: 90 } : { slope: 3, brg: 0 })))).toBe(2);
-  });
-
-  it('stays ambiguous (-1 = any aspect) between opposed faces and on flat ground', () => {
-    const ridge = field((dx) => (dx < 0 ? { slope: 30, brg: 270 } : dx > 0 ? { slope: 30, brg: 90 } : { slope: 2, brg: 0 }));
-    expect(steepAspectFromDem(ridge)).toBe(-1);
-    expect(steepAspectFromDem(field(() => ({ slope: 4, brg: 180 })))).toBe(-1);
-  });
-
-  it('keeps that aspect only where the track itself agrees (no crest, gully or sharp bend)', () => {
-    expect(checkSteepAspect(2, 1, 3)).toBe(2); // NE → E → SE: the nose of a spur facing E
-    expect(checkSteepAspect(2, 2, -1)).toBe(2); // summit at the track end, same face as the last metres
-    expect(checkSteepAspect(5, -1, -1)).toBe(5); // nothing to compare with
-    expect(checkSteepAspect(7, 5, 1)).toBe(-1); // SW → NE across a crest (Tête de Ferret st-90)
-    expect(checkSteepAspect(4, 7, 3)).toBe(-1); // NW → SE
-    expect(checkSteepAspect(4, 6, 4)).toBe(-1); // W → S bend: the steep ground may face either way
-    expect(checkSteepAspect(4, 1, -1)).toBe(-1); // S face beside a track that arrives on a NE slope (st-1654)
-    expect(checkSteepAspect(-1, 2, 2)).toBe(-1);
-  });
-
-  it('never smooths a steep sample into -1 or an ambiguous steep sample into a neighbour aspect', () => {
-    expect(smoothAspect([-1, -1, 3, -1, -1], 1, [false, false, true, false, false])).toEqual([-1, -1, 3, -1, -1]);
-    expect(smoothAspect([2, 2, -1, 2, 2], 1, [false, false, true, false, false])).toEqual([2, 2, -1, 2, 2]);
-    expect(smoothAspect([2, 2, -1, 2, 2], 1)).toEqual([2, 2, 2, 2, 2]);
-    expect(smoothAspect([-1, -1, 3, -1, -1], 1)[2]).toBe(-1);
-  });
-});
-
 describe('sections-search.json', () => {
   const sec = (id, n, lat, lon, el, lo, g) => ({ id, n, r: '', d: '', lat, lon, el, lo, g, x: 1 });
   const sections = [
@@ -459,5 +424,23 @@ describe('sections-search.json', () => {
     if (!fs.existsSync(lines)) return;
     const l = JSON.parse(fs.readFileSync(lines, 'utf8'));
     expect(sectionSearchProblems(file, l.sections, l.generatedAt)).toEqual([]);
+  });
+});
+
+describe('summit height and climb', () => {
+  const el = [1500, 1700, 1690, 2100, 2412, 2300];
+
+  it("SAC's figures where there are any", () => {
+    expect(summitAndGain({ target_altitude: 2420.4, ascent_altitude: 930 }, el, 4)).toEqual({ el: 2420, replaced: false, gain: 930 });
+  });
+
+  it("the track's own up to the summit where there are none", () => {
+    expect(summitAndGain({ target_altitude: 2420, ascent_altitude: null }, el, 4)).toEqual({ el: 2420, replaced: false, gain: 910 });
+    expect(summitAndGain({}, el, 4)).toEqual({ el: 2412, replaced: false, gain: 910 }); // a section
+  });
+
+  it("not a SAC height at the bottom of the route or far below the track's summit", () => {
+    expect(summitAndGain({ target_altitude: 1500, ascent_altitude: 912 }, el, 4)).toMatchObject({ el: 2412, replaced: true });
+    expect(summitAndGain({ target_altitude: 2050 }, el, 4)).toMatchObject({ el: 2412, replaced: true });
   });
 });
